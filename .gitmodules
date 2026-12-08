@@ -253,3 +253,9 @@
 [submodule "libg722"]
 	path = libg722
 	url = https://github.com/sippy/libg722.git
+[submodule "hap"]
+	path = hap
+	url = https://github.com/Vidvox/hap.git
+[submodule "snappy"]
+	path = snappy
+	url = https://github.com/google/snappy.git

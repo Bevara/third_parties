@@ -496,7 +496,7 @@ echo "Building vgmstream"
 # CELT and Speex are left out, so formats that need them are not decoded.
 mkdir -p $build_path/vgmstream
 cd $build_path/vgmstream
-emcmake cmake $source_path/vgmstream $CMAKE_BUILD_TYPE -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" \
+emcmake cmake $source_path/vgmstream $CMAKE_BUILD_TYPE -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC -Wno-error=pass-failed" \
   -DUSE_MPEG=OFF -DUSE_VORBIS=OFF -DUSE_FFMPEG=OFF -DUSE_CELT=OFF -DUSE_SPEEX=OFF -DBUILD_CLI=OFF
 emmake make "${MAKEFLAGS}" libvgmstream
 
@@ -508,6 +508,31 @@ mkdir -p $build_path/libg722
 cd $build_path/libg722
 emcc -O3 -fPIC -I$source_path/libg722 -c $source_path/libg722/g722_decode.c -o g722_decode.o
 emar rcs libg722.a g722_decode.o
+
+echo "Building snappy"
+# snappy (Google, BSD-3): the second-stage compressor of Hap frames. Only the
+# library target - no tests, no benchmarks (they want googletest and the
+# benchmark submodules, which are not checked out). It is C++; the Hap filter
+# only calls it through snappy-c.h. Its CMake builds with -Werror, and clang
+# reports the vectorisation hints it cannot honour for wasm as warnings, hence
+# -Wno-error=pass-failed.
+mkdir -p $build_path/snappy
+cd $build_path/snappy
+emcmake cmake $source_path/snappy $CMAKE_BUILD_TYPE \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC -Wno-error=pass-failed" \
+  -DBUILD_SHARED_LIBS=OFF -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF \
+  -DSNAPPY_INSTALL=OFF
+emmake make "${MAKEFLAGS}" snappy
+
+echo "Building hap"
+# hap (Vidvox, BSD-2): the reference Hap frame reader. One C file, which turns
+# a Hap frame into its DXT1/DXT5/RGTC1 texture(s); the texture decode itself
+# is bcdec, in the filter.
+mkdir -p $build_path/hap
+cd $build_path/hap
+emcc -O3 -fPIC -I$source_path/hap/source -I$source_path/snappy \
+  -c $source_path/hap/source/hap.c -o hap.o
+emar rcs libhap.a hap.o
 
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
