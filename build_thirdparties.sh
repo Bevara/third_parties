@@ -500,6 +500,15 @@ emcmake cmake $source_path/vgmstream $CMAKE_BUILD_TYPE -DCMAKE_C_FLAGS="-fPIC" -
   -DUSE_MPEG=OFF -DUSE_VORBIS=OFF -DUSE_FFMPEG=OFF -DUSE_CELT=OFF -DUSE_SPEEX=OFF -DBUILD_CLI=OFF
 emmake make "${MAKEFLAGS}" libvgmstream
 
+echo "Building libg722"
+# libg722 (Sippy; CMU / public domain / BSD-2): ITU G.722, bit-exact at 64, 56
+# and 48 kbit/s. Only the decoder is needed, and its CMake turns LTO on when
+# the toolchain allows it, so the one file is compiled directly.
+mkdir -p $build_path/libg722
+cd $build_path/libg722
+emcc -O3 -fPIC -I$source_path/libg722 -c $source_path/libg722/g722_decode.c -o g722_decode.o
+emar rcs libg722.a g722_decode.o
+
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
 # # depot batie avec meson : les autres passent par emcmake/emconfigure, qui
