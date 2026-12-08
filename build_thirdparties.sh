@@ -473,7 +473,11 @@ echo "Building fdk-aac"
 cd $source_path/fdk-aac
 mkdir -p $build_path/fdk-aac
 cd $build_path/fdk-aac
-emcmake cmake $source_path/fdk-aac $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF
+# -fPIC on both languages: the sources are C++, and libfdkaac links the
+# archive into a side module (wasm-ld: "relocation R_WASM_MEMORY_ADDR_LEB
+# cannot be used against symbol `BitMask`; recompile with -fPIC").
+emcmake cmake $source_path/fdk-aac $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF \
+  -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" -DBUILD_PROGRAMS=OFF
 emmake make "${MAKEFLAGS}"
 
 # echo "Building dav2d"
