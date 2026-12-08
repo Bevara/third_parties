@@ -490,6 +490,16 @@ emcmake cmake $source_path/mpeghdec $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_CXX_FLAGS="-fPIC" -Dmpeghdec_BUILD_BINARIES=OFF -Dmpeghdec_BUILD_DOC=OFF
 emmake make "${MAKEFLAGS}"
 
+echo "Building vgmstream"
+# vgmstream (ISC): hundreds of game audio formats. Only its built-in decoders
+# (ADPCM families, HCA, ATRAC9, G.719, G.722.1...): mpg123, Vorbis, FFmpeg,
+# CELT and Speex are left out, so formats that need them are not decoded.
+mkdir -p $build_path/vgmstream
+cd $build_path/vgmstream
+emcmake cmake $source_path/vgmstream $CMAKE_BUILD_TYPE -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" \
+  -DUSE_MPEG=OFF -DUSE_VORBIS=OFF -DUSE_FFMPEG=OFF -DUSE_CELT=OFF -DUSE_SPEEX=OFF -DBUILD_CLI=OFF
+emmake make "${MAKEFLAGS}" libvgmstream
+
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
 # # depot batie avec meson : les autres passent par emcmake/emconfigure, qui

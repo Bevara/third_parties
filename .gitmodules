@@ -247,3 +247,6 @@
 [submodule "mpeghdec"]
 	path = mpeghdec
 	url = https://github.com/Fraunhofer-IIS/mpeghdec.git
+[submodule "vgmstream"]
+	path = vgmstream
+	url = https://github.com/vgmstream/vgmstream.git
