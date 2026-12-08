@@ -562,6 +562,28 @@ emcmake cmake $source_path/cineform-sdk $CMAKE_BUILD_TYPE -DBUILD_TOOLS=OFF -DBU
   -DCMAKE_CXX_FLAGS="-fPIC -msimd128 -msse2 -D_ASMOPT=0 -w"
 emmake make "${MAKEFLAGS}" CFHDDecoderStatic
 
+echo "Building svt-jpeg-xs"
+# Intel's SVT-JPEG-XS (BSD-2-Clause-Patent), library only. From v0.10.0 an
+# unknown processor - emscripten reports "x86" without ARCH_X86_64 - builds
+# the portable C paths, with no SIMD tree and no nasm.
+# svt-jpeg-xs.patch: the decoder's API always runs its three stages (header
+# and slice cutting, slices, slice boundaries and colour transform) on worker
+# threads, which never start in a side module, so get_frame() would wait
+# forever. The patch adds svt_jpeg_xs_sync_decoder_open/decode/close
+# (Source/Lib/Decoder/Codec/DecSync.c), the same stages called in order on the
+# caller's thread, and makes the slice-cutting function non-static for it.
+# Output identical to the stock threaded decoder. JPEGXS_LTO=OFF: the side
+# module links plain objects. CMAKE_OUTPUT_DIRECTORY: the project otherwise
+# writes into its own source tree (Bin/Release), where a native build would
+# land as well.
+cd $source_path/svt-jpeg-xs
+git apply --check ../svt-jpeg-xs.patch 2>/dev/null && git apply ../svt-jpeg-xs.patch
+mkdir -p $build_path/svt-jpeg-xs
+cd $build_path/svt-jpeg-xs
+emcmake cmake $source_path/svt-jpeg-xs $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF \
+  -DJPEGXS_LTO=OFF -DCMAKE_OUTPUT_DIRECTORY=$build_path/svt-jpeg-xs/Bin -DCMAKE_C_FLAGS="-fPIC"
+emmake make "${MAKEFLAGS}" SvtJpegxsLib
+
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
 # # depot batie avec meson : les autres passent par emcmake/emconfigure, qui
@@ -816,11 +838,8 @@ emar rcs libxcftools.a *.o
 # filter with #define BCDEC_IMPLEMENTATION in one translation unit. Nothing to
 # build here.
 
-# Three submodules deliberately have no build step, none of them being portable
-# to wasm32 as they stand:
-# - svt-jpeg-xs: Source/Lib/*/ASM_SSE4_1 and ASM_AVX2 are compiled
-#   unconditionally and use x86 intrinsics (__m128i); the CMake project also
-#   requires a nasm/yasm assembler.
+# Two submodules deliberately have no build step, neither being portable
+# to wasm32 as it stands:
 # - nitro: its coda-oss base aborts at configure time with "Unexpected Pointer
 #   Size: 4 Bytes" - it assumes a 64-bit target.
 # - vtflib: its CMake requires libtxc_dxtn, which is not vendored here. bcdec

@@ -1,0 +1,257 @@
+diff --git a/Source/API/SvtJpegxsDec.h b/Source/API/SvtJpegxsDec.h
+index a032e36..50fcb13 100644
+--- a/Source/API/SvtJpegxsDec.h
++++ b/Source/API/SvtJpegxsDec.h
+@@ -196,6 +196,23 @@ PREFIX_API SvtJxsErrorType_t svt_jpeg_xs_decoder_get_frame(svt_jpeg_xs_decoder_a
+   **/
+ PREFIX_API SvtJxsErrorType_t svt_jpeg_xs_decoder_send_eoc(svt_jpeg_xs_decoder_api_t* dec_api);
+ 
++/* Synchronous decoder, for hosts without threads (Source/Lib/Decoder/Codec/DecSync.c).
++ * The frame-based pipeline's three stages run in order on the caller's thread:
++ * no thread, no queue, no callback. One whole frame (SOC to EOC) per call.
++ * svt_jpeg_xs_sync_decoder_open() - probes the first frame, fills out_image_config;
++ *   use_cpu_flags as in svt_jpeg_xs_decoder_api_t (masked with the detected CPU).
++ * svt_jpeg_xs_sync_decoder_decode() - decodes one frame into image, whose planes are
++ *   laid out as out_image_config says; out_frame_size (optional) gets the bytes used.
++ *   SvtJxsErrorDecoderConfigChange when the frame's header differs from the first one. */
++typedef struct svt_jpeg_xs_sync_decoder svt_jpeg_xs_sync_decoder_t;
++PREFIX_API SvtJxsErrorType_t svt_jpeg_xs_sync_decoder_open(const uint8_t* bitstream_buf, size_t codestream_size, uint64_t use_cpu_flags,
++                                                           uint32_t verbose, svt_jpeg_xs_image_config_t* out_image_config,
++                                                           svt_jpeg_xs_sync_decoder_t** out_dec);
++PREFIX_API SvtJxsErrorType_t svt_jpeg_xs_sync_decoder_decode(svt_jpeg_xs_sync_decoder_t* dec, const uint8_t* bitstream_buf,
++                                                             size_t bitstream_buf_size, svt_jpeg_xs_image_buffer_t* image,
++                                                             uint32_t* out_frame_size);
++PREFIX_API void svt_jpeg_xs_sync_decoder_close(svt_jpeg_xs_sync_decoder_t* dec);
++
+ #ifdef __cplusplus
+ }
+ #endif // __cplusplus
+diff --git a/Source/Lib/Decoder/Codec/DecSync.c b/Source/Lib/Decoder/Codec/DecSync.c
+new file mode 100644
+index 0000000..3afe090
+--- /dev/null
++++ b/Source/Lib/Decoder/Codec/DecSync.c
+@@ -0,0 +1,177 @@
++/*
++* SPDX - License - Identifier: BSD - 2 - Clause - Patent
++*/
++
++/* Synchronous decoder: the same steps as the frame-based pipeline of
++ * svt_jpeg_xs_decoder_init() / send_frame() / get_frame(), run one after the
++ * other on the caller's thread, without creating any thread or queue.
++ *
++ *   init stage      svt_jpeg_xs_decode_header(), then each slice is cut with
++ *                   svt_jxs_get_slice_size() and the codestream must end on EOC;
++ *   universal stage svt_jpeg_xs_decode_slice() on every slice, in order;
++ *   final stage     svt_jpeg_xs_decode_final_slice_overlap() on every slice,
++ *                   then svt_jpeg_xs_decode_final() for a whole-frame colour
++ *                   transform (Cpih != 0 and not per precinct).
++ *
++ * sync_slices_idwt stays 0, as in the pipeline with a single slice thread: the
++ * vertical IDWT across slice boundaries is done by the final stage. That makes
++ * the result the one the stock decoder gives with threads_num <= 2.
++ *
++ * For hosts without threads (WebAssembly side modules), where the pipeline's
++ * worker threads never start and get_frame() would wait forever. */
++
++#include <stdlib.h>
++#include <string.h>
++#include "SvtJpegxsDec.h"
++#include "Decoder.h"
++#include "DecThreadInit.h"
++#include "Codestream.h"
++#include "common_dsp_rtcd.h"
++#include "decoder_dsp_rtcd.h"
++#include "SvtUtility.h"
++
++struct svt_jpeg_xs_sync_decoder {
++    svt_jpeg_xs_decoder_common_t dec_common;
++    svt_jpeg_xs_decoder_instance_t* instance;
++    svt_jpeg_xs_decoder_thread_context* thread_ctx;
++    uint32_t verbose;
++};
++
++PREFIX_API void svt_jpeg_xs_sync_decoder_close(svt_jpeg_xs_sync_decoder_t* dec) {
++    if (!dec) {
++        return;
++    }
++    if (dec->thread_ctx) {
++        svt_jpeg_xs_dec_thread_context_free(dec->thread_ctx, &dec->dec_common.pi);
++    }
++    if (dec->instance) {
++        svt_jpeg_xs_dec_instance_free(dec->instance);
++    }
++    for (uint32_t c = 0; c < MAX_COMPONENTS_NUM; c++) {
++        free(dec->dec_common.buffer_tmp_cpih[c]);
++    }
++    free(dec);
++}
++
++PREFIX_API SvtJxsErrorType_t svt_jpeg_xs_sync_decoder_open(const uint8_t* bitstream_buf, size_t codestream_size, uint64_t use_cpu_flags,
++                                                           uint32_t verbose, svt_jpeg_xs_image_config_t* out_image_config,
++                                                           svt_jpeg_xs_sync_decoder_t** out_dec) {
++    if (bitstream_buf == NULL || codestream_size == 0 || out_image_config == NULL || out_dec == NULL) {
++        return SvtJxsErrorDecoderInvalidPointer;
++    }
++    *out_dec = NULL;
++
++    svt_jpeg_xs_sync_decoder_t* dec = calloc(1, sizeof(*dec));
++    if (!dec) {
++        return SvtJxsErrorInsufficientResources;
++    }
++    dec->verbose = verbose;
++
++    setup_common_rtcd_internal(use_cpu_flags & get_cpu_flags());
++    setup_decoder_rtcd_internal(use_cpu_flags & get_cpu_flags());
++
++    picture_header_dynamic_t header_dynamic;
++    SvtJxsErrorType_t ret = svt_jpeg_xs_decoder_probe(
++        bitstream_buf, codestream_size, &dec->dec_common.picture_header_const, &header_dynamic, verbose);
++    if (!ret) {
++        ret = svt_jpeg_xs_dec_init_common(&dec->dec_common, out_image_config, proxy_mode_full, verbose);
++    }
++    if (!ret) {
++        dec->instance = svt_jpeg_xs_dec_instance_alloc(&dec->dec_common);
++        dec->thread_ctx = svt_jpeg_xs_dec_thread_context_alloc(&dec->dec_common);
++        if (!dec->instance || !dec->thread_ctx) {
++            ret = SvtJxsErrorInsufficientResources;
++        }
++    }
++    if (ret) {
++        svt_jpeg_xs_sync_decoder_close(dec);
++        return ret;
++    }
++    *out_dec = dec;
++    return SvtJxsErrorNone;
++}
++
++/* Same check as validate_output_image() in DecHandle.c */
++static SvtJxsErrorType_t check_output_image(const svt_jpeg_xs_decoder_common_t* dec_common, const svt_jpeg_xs_image_buffer_t* image) {
++    const pi_t* pi = &dec_common->pi;
++    uint32_t pixel_size = dec_common->picture_header_const.hdr_bit_depth[0] <= 8 ? sizeof(uint8_t) : sizeof(uint16_t);
++    for (uint32_t c = 0; c < pi->comps_num; ++c) {
++        if (image->data_yuv[c] == NULL) {
++            return SvtJxsErrorBadParameter;
++        }
++        uint64_t min_size = (uint64_t)image->stride[c] * pixel_size * (pi->components[c].height - 1);
++        min_size += (uint64_t)pi->components[c].width * pixel_size;
++        if (image->alloc_size[c] < min_size) {
++            return SvtJxsErrorBadParameter;
++        }
++    }
++    return SvtJxsErrorNone;
++}
++
++PREFIX_API SvtJxsErrorType_t svt_jpeg_xs_sync_decoder_decode(svt_jpeg_xs_sync_decoder_t* dec, const uint8_t* bitstream_buf,
++                                                             size_t bitstream_buf_size, svt_jpeg_xs_image_buffer_t* image,
++                                                             uint32_t* out_frame_size) {
++    if (dec == NULL || bitstream_buf == NULL || image == NULL) {
++        return SvtJxsErrorDecoderInvalidPointer;
++    }
++    SvtJxsErrorType_t ret = check_output_image(&dec->dec_common, image);
++    if (ret) {
++        return ret;
++    }
++
++    svt_jpeg_xs_decoder_instance_t* ctx = dec->instance;
++    const pi_t* pi = &dec->dec_common.pi;
++
++    uint32_t offset = 0;
++    ret = svt_jpeg_xs_decode_header(ctx, bitstream_buf, bitstream_buf_size, &offset, dec->verbose);
++    if (ret) {
++        return ret;
++    }
++
++    ctx->sync_slices_idwt = 0;
++    ctx->sync_num_slices_to_receive = pi->slice_num;
++    for (uint32_t slice = 0; slice < pi->slice_num; slice++) {
++        ctx->slices_decoded[slice] = 0;
++    }
++
++    for (uint32_t slice = 0; slice < pi->slice_num; slice++) {
++        uint32_t slice_size = 0;
++        int32_t err = svt_jxs_get_slice_size(
++            &dec->dec_common.pi, bitstream_buf + offset, bitstream_buf_size - offset, slice, &slice_size);
++        if (err) {
++            return (SvtJxsErrorType_t)err;
++        }
++        uint32_t used = 0;
++        ret = svt_jpeg_xs_decode_slice(ctx, dec->thread_ctx, bitstream_buf + offset, slice_size, slice, &used, image, dec->verbose);
++        if (ret) {
++            return ret;
++        }
++        ctx->slices_decoded[slice] = 1;
++        offset += slice_size;
++    }
++
++    if (offset + 2 > bitstream_buf_size) {
++        return SvtJxsErrorDecoderBitstreamTooShort;
++    }
++    if (((uint16_t)bitstream_buf[offset] << 8 | bitstream_buf[offset + 1]) != CODESTREAM_EOC) {
++        return SvtJxsErrorDecoderInvalidBitstream;
++    }
++    offset += 2;
++
++    for (uint32_t slice = 0; slice < pi->slice_num; slice++) {
++        ret = svt_jpeg_xs_decode_final_slice_overlap(ctx, image, slice);
++        if (ret) {
++            return ret;
++        }
++    }
++    if (dec->dec_common.picture_header_const.hdr_Cpih && !dec->dec_common.rct_per_precinct) {
++        ret = svt_jpeg_xs_decode_final(ctx, image);
++        if (ret) {
++            return ret;
++        }
++    }
++    if (out_frame_size) {
++        *out_frame_size = offset;
++    }
++    return SvtJxsErrorNone;
++}
+diff --git a/Source/Lib/Decoder/Codec/DecThreadInit.c b/Source/Lib/Decoder/Codec/DecThreadInit.c
+index b7f5cb0..1b05de9 100644
+--- a/Source/Lib/Decoder/Codec/DecThreadInit.c
++++ b/Source/Lib/Decoder/Codec/DecThreadInit.c
+@@ -33,7 +33,7 @@ static uint16_t get_16_bits(const uint8_t* buf) {
+ }
+ 
+ //TODO: handle frame_size and error code
+-static int32_t get_slice_size(pi_t* pi, const uint8_t* bitstream_buf, size_t bitstream_buf_size, uint32_t slice,
++int32_t svt_jxs_get_slice_size(pi_t* pi, const uint8_t* bitstream_buf, size_t bitstream_buf_size, uint32_t slice,
+                               uint32_t* out_slice_size) {
+     uint32_t offset_bytes = 0;
+     uint32_t header_size = 0;
+@@ -174,7 +174,7 @@ static void send_slices_tasks(svt_jpeg_xs_decoder_api_prv_t* dec_api_prv, TaskIn
+         uint32_t frame_bitstream_size = header_size;
+ 
+         uint32_t out_slice_size;
+-        int32_t ret = get_slice_size(
++        int32_t ret = svt_jxs_get_slice_size(
+             &dec_ctx->dec_common->pi, buffer_output->bitstream_buf, buffer_output->bitstream_buf_size, slice, &out_slice_size);
+         if (!ret) {
+             //Limit the slice thread to this slice, as in packet mode, instead of the rest of the frame
+@@ -459,7 +459,7 @@ SvtJxsErrorType_t internal_svt_jpeg_xs_decoder_send_packet(svt_jpeg_xs_decoder_a
+     do {
+         uint32_t slice_size = 0;
+         if (ret == SvtJxsErrorNone) {
+-            ret = get_slice_size(&dec_ctx->dec_common->pi,
++            ret = svt_jxs_get_slice_size(&dec_ctx->dec_common->pi,
+                                  dec_ctx->frame_bitstream_ptr + slice_scheduler_ctx->bytes_processed,
+                                  slice_scheduler_ctx->bytes_filled - slice_scheduler_ctx->bytes_processed,
+                                  slice_scheduler_ctx->slices_sent,
+diff --git a/Source/Lib/Decoder/Codec/DecThreadInit.h b/Source/Lib/Decoder/Codec/DecThreadInit.h
+index 9287172..8107f09 100644
+--- a/Source/Lib/Decoder/Codec/DecThreadInit.h
++++ b/Source/Lib/Decoder/Codec/DecThreadInit.h
+@@ -17,6 +17,10 @@ typedef struct {
+ 
+ void* thread_init_stage_kernel(void* input_ptr);
+ 
++/*Size of slice `slice` at the start of bitstream_buf, 0 or a negative SvtJxsErrorType_t*/
++int32_t svt_jxs_get_slice_size(pi_t* pi, const uint8_t* bitstream_buf, size_t bitstream_buf_size, uint32_t slice,
++                               uint32_t* out_slice_size);
++
+ /*Allocate queues and contexts for multithreading*/
+ SvtJxsErrorType_t input_bitstream_creator(void_ptr* object_dbl_ptr, void_ptr object_init_data_ptr);
+ void input_bitstream_destroyer(void_ptr p);
