@@ -1224,3 +1224,21 @@ for f in $source_path/faac/libfaac/*.c ; do
          -c "$f" -o "$(basename "$f" .c).o"
 done
 emar rcs libfaac.a *.o
+
+echo "Building libsndfile"
+# The whole library this time, not just the G.72x files above: the libsndfile
+# filter reads VOC, 8SVX, W64, RF64, NIST SPHERE, IRCAM, AVR, PAF, XI and CAF
+# through it. No external codecs (FLAC/Vorbis/Opus/MPEG would pull in their
+# own libraries, and other filters already decode those), no programs, no
+# tests. CMAKE_POSITION_INDEPENDENT_CODE rather than -fPIC in CMAKE_C_FLAGS,
+# for the reason given at the libilbc block. SSE2 is off: the only use is an
+# optional lrint path, and the portable one is what wasm wants anyway.
+mkdir -p $build_path/libsndfile
+cd $build_path/libsndfile
+emcmake cmake $source_path/libsndfile $CMAKE_BUILD_TYPE \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_FLAGS="-fPIC" \
+  -DBUILD_SHARED_LIBS=OFF -DENABLE_EXTERNAL_LIBS=OFF -DENABLE_MPEG=OFF \
+  -DBUILD_PROGRAMS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DBUILD_REGTEST=OFF \
+  -DENABLE_CPACK=OFF -DENABLE_PACKAGE_CONFIG=OFF -DINSTALL_PKGCONFIG_MODULE=OFF \
+  -DINSTALL_MANPAGES=OFF -DENABLE_SSE2=OFF
+emmake make "${MAKEFLAGS}" sndfile
