@@ -480,6 +480,16 @@ emcmake cmake $source_path/fdk-aac $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" -DBUILD_PROGRAMS=OFF
 emmake make "${MAKEFLAGS}"
 
+echo "Building mpeghdec"
+# Fraunhofer MPEG-H 3D Audio decoder (C++). Library only: the demo tools
+# fetch ilo and mmtisobmff from GitHub and are not needed by the filter.
+# The symbol prefix (default ON) keeps it apart from libfdk-aac.
+mkdir -p $build_path/mpeghdec
+cd $build_path/mpeghdec
+emcmake cmake $source_path/mpeghdec $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF \
+  -DCMAKE_CXX_FLAGS="-fPIC" -Dmpeghdec_BUILD_BINARIES=OFF -Dmpeghdec_BUILD_DOC=OFF
+emmake make "${MAKEFLAGS}"
+
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
 # # depot batie avec meson : les autres passent par emcmake/emconfigure, qui

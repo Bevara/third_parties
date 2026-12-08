@@ -244,3 +244,6 @@
 [submodule "x265_git"]
 	path = x265_git
 	url = https://bitbucket.org/multicoreware/x265_git.git
+[submodule "mpeghdec"]
+	path = mpeghdec
+	url = https://github.com/Fraunhofer-IIS/mpeghdec.git
