@@ -1,0 +1,242 @@
+diff --git a/Codec/InvertHorizontalStrip16s.c b/Codec/InvertHorizontalStrip16s.c
+index bad9f9a..256ae0d 100644
+--- a/Codec/InvertHorizontalStrip16s.c
++++ b/Codec/InvertHorizontalStrip16s.c
+@@ -32,7 +32,9 @@
+ #include <assert.h>
+ #include <math.h>
+ #include <limits.h>
+-#include <mmintrin.h>		// MMX intrinsics
++#ifndef __EMSCRIPTEN__		// Bevara: no MMX in WebAssembly; only the
++#include <mmintrin.h>		// MMX intrinsics (_PROCESSOR_GENERIC, off) need it
++#endif
+ #include <emmintrin.h>		// SSE2 intrinsics
+ 
+ #include "spatial.h"
+diff --git a/Codec/allocator.h b/Codec/allocator.h
+index af13ec1..b5818e1 100644
+--- a/Codec/allocator.h
++++ b/Codec/allocator.h
+@@ -51,7 +51,11 @@
+ #else
+ 
+ // The GCC compiler requires declaration of the aligned memory allocation routines
++// (Bevara: emscripten's <xmmintrin.h> has its own _mm_malloc, which clang's
++// x86 header would redefine)
++#ifndef __EMSCRIPTEN__
+ #include <mm_malloc.h>
++#endif
+ 
+ #ifndef INLINE
+ #define INLINE inline
+diff --git a/Codec/cpuid.c b/Codec/cpuid.c
+index fad7859..8399c1e 100644
+--- a/Codec/cpuid.c
++++ b/Codec/cpuid.c
+@@ -40,7 +40,18 @@
+ // This bit is set when cpuid is called with register set to 80000001h (only applicable to AMD)
+ #define _3DNOW_FEATURE_BIT      0x80000000
+ 
+-#ifdef _WIN32
++// Bevara: with CFHD_INLINE_POOL (thread.h, set under __EMSCRIPTEN__) a pool
++// is one thread, the caller's. The decoder divides some of its work by this
++// count and hands each share to a thread index; reporting more than one
++// processor would leave every share but the first undone.
++#if defined(__EMSCRIPTEN__) || (defined(CFHD_INLINE_POOL) && CFHD_INLINE_POOL)
++
++int GetProcessorCount()
++{
++	return 1;
++}
++
++#elif defined(_WIN32)
+ 
+ int GetProcessorCount()
+ {
+diff --git a/Codec/swap.h b/Codec/swap.h
+index 2709f11..26d715e 100644
+--- a/Codec/swap.h
++++ b/Codec/swap.h
+@@ -23,7 +23,9 @@
+ #define SWAP_H
+ 
+ // Need to define the byte swapping intrinsic
+-#if __cplusplus
++// (Bevara: this extern "C" attaches to the next declaration, which with
++// emscripten is a static inline function of <byteswap.h>: an error)
++#if __cplusplus && !defined(__EMSCRIPTEN__)
+ extern "C"
+ #endif
+ 
+diff --git a/Codec/thread.h b/Codec/thread.h
+index 7a6ed1e..0c921e0 100644
+--- a/Codec/thread.h
++++ b/Codec/thread.h
+@@ -632,6 +632,21 @@ THREAD_API(EventWaitAndReset)(EVENT *event)
+ }
+ 
+ 
++// Bevara: a WebAssembly side module has no threads - pthread_create starts
++// nothing, so a START message would wait forever for workers that do not exist.
++// With CFHD_INLINE_POOL (set under __EMSCRIPTEN__) a pool has one "thread",
++// the caller's: sending START runs the pool's procedure there and then; it takes
++// the message, works through every unit of work and returns when it asks for
++// the next message, which it gets as a failed wait. The units of work and their
++// order are those of a pool of one thread on a native build.
++#ifndef CFHD_INLINE_POOL
++#ifdef __EMSCRIPTEN__
++#define CFHD_INLINE_POOL 1
++#else
++#define CFHD_INLINE_POOL 0
++#endif
++#endif
++
+ // Messages that are passed to worker threads in a thread pool
+ typedef enum thread_message
+ {
+@@ -668,9 +683,78 @@ typedef struct thread_pool
+ 	int work_unit_started[THREAD_JOB_LEVELS][THREAD_POOL_MAX];	 // optional usage for threads to determine the
+ 	int work_unit_completed[THREAD_JOB_LEVELS][THREAD_POOL_MAX]; //status of other threads. -1 if not set
+ 
++#if CFHD_INLINE_POOL
++	THREAD_PROC proc;						// Procedure run on the caller's thread
++	void *param;
++#endif
++
+ } THREAD_POOL;
+ 
+ 
++
++#if CFHD_INLINE_POOL
++
++THREAD_API(ThreadPoolCreate)(THREAD_POOL *pool, int count, THREAD_PROC proc, void *param)
++{
++	int i,j;
++	(void)count;
++
++	CreateLock(&pool->mutex);
++	pool->thread_count = 1;
++	pool->thread_index = 0;
++	pool->proc = proc;
++	pool->param = param;
++	pool->work_start_count = 0;
++	for(j=0;j<THREAD_JOB_LEVELS; j++)
++	{
++		pool->work_count[j] = 0;
++		pool->work_index[j] = 0;
++		pool->work_cmplt[j] = -1;
++		for (i = 0; i < THREAD_POOL_MAX; i++)
++		{
++			pool->work_unit_started[j][i] = -1;
++			pool->work_unit_completed[j][i] = -1;
++		}
++	}
++	for (i = 0; i < THREAD_POOL_MAX; i++)
++		pool->message[i] = THREAD_MESSAGE_NONE;
++
++	return THREAD_ERROR_OKAY;
++}
++
++THREAD_API(ThreadPoolSendMessage)(THREAD_POOL *pool, THREAD_MESSAGE message)
++{
++	if (message == THREAD_MESSAGE_STOP || pool->proc == NULL)
++		return THREAD_ERROR_OKAY;
++
++	pool->message[0] = message;
++	pool->thread_index = 0;
++	pool->proc(pool->param);
++	pool->message[0] = THREAD_MESSAGE_NONE;
++
++	return THREAD_ERROR_OKAY;
++}
++
++THREAD_API(ThreadSendMessage)(THREAD_POOL *pool, int thread_index, THREAD_MESSAGE message)
++{
++	if (thread_index != 0)
++		return THREAD_ERROR_OKAY;
++	return ThreadPoolSendMessage(pool, message);
++}
++
++THREAD_API(ThreadPoolWaitAllDone)(THREAD_POOL *pool)
++{
++	(void)pool;
++	return THREAD_ERROR_OKAY;
++}
++
++THREAD_API(ThreadPoolWaitThreadDone)(THREAD_POOL *pool, int thread_index)
++{
++	(void)pool; (void)thread_index;
++	return THREAD_ERROR_OKAY;
++}
++
++#else
+ // Create a pool of worker threads
+ THREAD_API(ThreadPoolCreate)(THREAD_POOL *pool, int count, THREAD_PROC proc, void *param)
+ {
+@@ -807,6 +891,8 @@ THREAD_API(ThreadPoolWaitThreadDone)(THREAD_POOL *pool, int thread_index)
+ }
+ 
+ 
++#endif /* CFHD_INLINE_POOL */
++
+ // Set the number of units of work available to the worker threads
+ THREAD_API(ThreadPoolSetWorkCount)(THREAD_POOL *pool, int count)
+ {
+@@ -876,6 +962,35 @@ THREAD_API(ThreadPoolAddWorkCount)(THREAD_POOL *pool, int count)
+ }
+ 
+ 
++#if CFHD_INLINE_POOL
++
++THREAD_API(ThreadPoolDelete)(THREAD_POOL *pool)
++{
++	pool->thread_count = 0;
++	pool->thread_index = 0;
++	pool->proc = NULL;
++	DeleteLock(&pool->mutex);
++	return THREAD_ERROR_OKAY;
++}
++
++// The procedure is running because START was just sent: the first wait returns
++// it, the next one fails and the procedure returns to ThreadPoolSendMessage.
++THREAD_API(PoolThreadWaitForMessage)(THREAD_POOL *pool, int thread_index, THREAD_MESSAGE *message_out)
++{
++	if (pool->message[thread_index] == THREAD_MESSAGE_NONE)
++		return THREAD_ERROR_WAIT_FAILED;
++	*message_out = pool->message[thread_index];
++	pool->message[thread_index] = THREAD_MESSAGE_NONE;
++	return THREAD_ERROR_OKAY;
++}
++
++THREAD_API(PoolThreadSignalDone)(THREAD_POOL *pool, int thread_index)
++{
++	(void)pool; (void)thread_index;
++	return THREAD_ERROR_OKAY;
++}
++
++#else
+ // Delete a pool of worker threads
+ THREAD_API(ThreadPoolDelete)(THREAD_POOL *pool)
+ {
+@@ -954,6 +1069,7 @@ THREAD_API(PoolThreadSignalDone)(THREAD_POOL *pool, int thread_index)
+ 	return error;
+ }
+ 
++#endif /* CFHD_INLINE_POOL */
+ 
+ static void UpdateJobsCompleted(THREAD_POOL *pool, int thread_index, int job_index)
+ {
+diff --git a/ConvertLib/ImageConverter.cpp b/ConvertLib/ImageConverter.cpp
+index 942bbef..2a4c4c3 100644
+--- a/ConvertLib/ImageConverter.cpp
++++ b/ConvertLib/ImageConverter.cpp
+@@ -31,7 +31,8 @@
+ #include "ImageConverter.h"
+ //#include "ConvertLib.h"
+ 
+-#if !defined(_WIN64) // certain SIMD instructions are NOT supported in Win64...
++// Bevara: WebAssembly has no MMX either (emscripten emulates SSE, not MMX)
++#if !defined(_WIN64) && !defined(__EMSCRIPTEN__) // certain SIMD instructions are NOT supported in Win64...
+ #ifndef _XMMOPT
+ #define _XMMOPT 1					// Use SIMD instructions in this program
+ #endif

@@ -534,6 +534,34 @@ emcc -O3 -fPIC -I$source_path/hap/source -I$source_path/snappy \
   -c $source_path/hap/source/hap.c -o hap.o
 emar rcs libhap.a hap.o
 
+echo "Building cineform-sdk"
+# GoPro's CineForm SDK (Apache-2.0 or MIT), decoder half only
+# (BUILD_SEPARATED, target CFHDDecoderStatic).
+# cineform.patch, every change but the first set under __EMSCRIPTEN__ only:
+#  - Codec/thread.h, Codec/cpuid.c: the decoder hands its work to thread pools
+#    (a START message, then a wait). A side module has no threads, so the
+#    wait would never end. CFHD_INLINE_POOL runs a pool's procedure on the
+#    caller's thread when START is sent, and the processor count is reported
+#    as 1 - the decoder splits some work by that count, one share per thread
+#    index. Output identical to the stock SDK limited to one thread (the stock
+#    SDK with several threads is not even deterministic on some formats);
+#  - Codec/InvertHorizontalStrip16s.c, ConvertLib/ImageConverter.cpp: MMX
+#    (__m64), which emscripten does not emulate - the first only includes the
+#    header, the second already skips it for Win64;
+#  - Codec/allocator.h: clang's <mm_malloc.h> redefines emscripten's
+#    _mm_malloc; Codec/swap.h: a dangling extern "C" lands on <byteswap.h>.
+# -D_ASMOPT=0: wasm32 is not LP64, so config.h would select the x86 __asm
+# blocks of bitstream.c. -msimd128 -msse2: the SDK's SSE2 runs on
+# emscripten's emulation (WebAssembly SIMD required at run time).
+cd $source_path/cineform-sdk
+git apply --check ../cineform.patch 2>/dev/null && git apply ../cineform.patch
+mkdir -p $build_path/cineform-sdk
+cd $build_path/cineform-sdk
+emcmake cmake $source_path/cineform-sdk $CMAKE_BUILD_TYPE -DBUILD_TOOLS=OFF -DBUILD_SEPARATED=ON \
+  -DCMAKE_C_FLAGS="-fPIC -msimd128 -msse2 -D_ASMOPT=0 -w" \
+  -DCMAKE_CXX_FLAGS="-fPIC -msimd128 -msse2 -D_ASMOPT=0 -w"
+emmake make "${MAKEFLAGS}" CFHDDecoderStatic
+
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
 # # depot batie avec meson : les autres passent par emcmake/emconfigure, qui

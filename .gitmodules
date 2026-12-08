@@ -259,3 +259,6 @@
 [submodule "snappy"]
 	path = snappy
 	url = https://github.com/google/snappy.git
+[submodule "cineform-sdk"]
+	path = cineform-sdk
+	url = https://github.com/gopro/cineform-sdk
