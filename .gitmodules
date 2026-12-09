@@ -265,3 +265,6 @@
 [submodule "LCEVCdec"]
 	path = LCEVCdec
 	url = https://github.com/v-novaltd/LCEVCdec.git
+[submodule "libsmacker"]
+	path = libsmacker
+	url = https://github.com/greg-kennedy/libsmacker.git

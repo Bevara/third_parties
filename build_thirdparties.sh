@@ -1378,3 +1378,12 @@ emcmake cmake $source_path/libsndfile $CMAKE_BUILD_TYPE \
   -DENABLE_CPACK=OFF -DENABLE_PACKAGE_CONFIG=OFF -DINSTALL_PKGCONFIG_MODULE=OFF \
   -DINSTALL_MANPAGES=OFF -DENABLE_SSE2=OFF
 emmake make "${MAKEFLAGS}" sndfile
+
+echo "Building libsmacker"
+# libsmacker ships configure.ac without a generated configure, and is one C
+# file with no dependency: compile it directly. -DNDEBUG drops its assert()s
+# (null-pointer checks only), which would otherwise import __assert_fail.
+mkdir -p $build_path/libsmacker
+cd $build_path/libsmacker
+emcc -c -fPIC -std=c99 -DNDEBUG ${EMCCFLAGS:--O3} $source_path/libsmacker/smacker.c -o smacker.o
+emar rcs libsmacker.a smacker.o
