@@ -584,6 +584,37 @@ emcmake cmake $source_path/svt-jpeg-xs $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF
   -DJPEGXS_LTO=OFF -DCMAKE_OUTPUT_DIRECTORY=$build_path/svt-jpeg-xs/Bin -DCMAKE_C_FLAGS="-fPIC"
 emmake make "${MAKEFLAGS}" SvtJpegxsLib
 
+echo "Building LCEVCdec"
+# V-Nova's LCEVCdec (BSD-3-Clause-Clear, no patent licence), the C API and CPU
+# pipeline as static libraries. LCEVCdec.patch:
+#  - VN_SDK_WASM_WRAPPER (new, default ON): under emscripten the project
+#    otherwise drops the C API and the CPU pipeline and builds its own
+#    JavaScript wrapper; OFF builds them as for any other platform;
+#  - -pthread and -msimd128 -mavx only with VN_SDK_THREADING / VN_SDK_SIMD:
+#    -pthread makes objects a module without shared memory cannot link;
+#  - the API's event dispatcher started a std::thread whatever
+#    VN_SDK_THREADING said; without threading it now delivers events on the
+#    caller's thread (the rest of the library already ran its tasks inline);
+#  - two api_utility files that do not compile under emscripten.
+# No SIMD: the portable C paths, as the WebAssembly runtime is not assumed to
+# have SIMD. Only the targets the filter links: the sample and test harness
+# need ffmpeg, CLI11 and fmt.
+cd $source_path/LCEVCdec
+git apply --check ../LCEVCdec.patch 2>/dev/null && git apply ../LCEVCdec.patch
+mkdir -p $build_path/LCEVCdec
+cd $build_path/LCEVCdec
+emcmake cmake $source_path/LCEVCdec $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF -DVN_SDK_WASM_WRAPPER=OFF \
+  -DVN_SDK_THREADING=OFF -DVN_SDK_SIMD=OFF -DVN_SDK_SAMPLE_SOURCE=OFF -DVN_SDK_TRACING=OFF \
+  -DVN_SDK_METRICS=OFF -DVN_SDK_SYSTEM_INSTALL=OFF -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC"
+emmake make "${MAKEFLAGS}" lcevc_dec_api lcevc_dec_pipeline_cpu lcevc_dec_extract
+
+# echo "Building ffmpeg-lcevc"
+# The base layer of liblcevc: the H.264 and HEVC decoders only.
+# mkdir -p $build_path/ffmpeg-lcevc
+# cd $build_path/ffmpeg-lcevc
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-stripping --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --enable-decoder=h264 --enable-decoder=hevc
+# emmake make "${MAKEFLAGS}"
+
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
 # # depot batie avec meson : les autres passent par emcmake/emconfigure, qui

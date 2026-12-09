@@ -262,3 +262,6 @@
 [submodule "cineform-sdk"]
 	path = cineform-sdk
 	url = https://github.com/gopro/cineform-sdk
+[submodule "LCEVCdec"]
+	path = LCEVCdec
+	url = https://github.com/v-novaltd/LCEVCdec.git

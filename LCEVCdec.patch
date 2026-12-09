@@ -1,0 +1,154 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f69847e..bac2091 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -112,7 +112,10 @@ if ((VN_SDK_EXECUTABLES OR VN_SDK_UNIT_TESTS) AND NOT VN_SDK_API_LAYER)
+     message(FATAL_ERROR "API layer required when building executables or unit tests")
+ endif ()
+ 
+-if (EMSCRIPTEN)
++# OFF: build the C API and CPU pipeline as plain static libraries, to be
++# linked into another WebAssembly module, rather than the JavaScript wrapper.
++option(VN_SDK_WASM_WRAPPER "Emscripten: build the JavaScript wrapper (wrappers/wasm)" ON)
++if (EMSCRIPTEN AND VN_SDK_WASM_WRAPPER)
+     message(STATUS "Detected emscripten build, configuring appropriately")
+     set(BUILD_SHARED_LIBS OFF)
+     set(VN_SDK_API_LAYER OFF)
+@@ -212,7 +215,7 @@ if (VN_SDK_PIPELINE_VULKAN)
+     lcevc_add_subdirectory_if(src/pipeline_vulkan/test/unit VN_SDK_UNIT_TESTS)
+ endif ()
+ 
+-if (EMSCRIPTEN)
++if (EMSCRIPTEN AND VN_SDK_WASM_WRAPPER)
+     lcevc_add_subdirectory(wrappers/wasm)
+ endif ()
+ 
+diff --git a/cmake/modules/Compiler/ClangGNU.cmake b/cmake/modules/Compiler/ClangGNU.cmake
+index aca5177..f282023 100644
+--- a/cmake/modules/Compiler/ClangGNU.cmake
++++ b/cmake/modules/Compiler/ClangGNU.cmake
+@@ -13,7 +13,14 @@
+ # THE EXCLUSION OF PATENT LICENSES PROVISION OF THE BSD-3-CLAUSE-CLEAR LICENSE.
+ 
+ if (TARGET_ARCH STREQUAL "wasm")
+-    target_compile_options(lcevc_dec::compiler INTERFACE -pthread -msimd128 -mavx)
++    # -pthread only with threading: it makes objects that a module without
++    # shared memory cannot link. Likewise the SIMD emulation only with SIMD.
++    if (VN_SDK_THREADING)
++        target_compile_options(lcevc_dec::compiler INTERFACE -pthread)
++    endif ()
++    if (VN_SDK_SIMD)
++        target_compile_options(lcevc_dec::compiler INTERFACE -msimd128 -mavx)
++    endif ()
+ endif ()
+ 
+ if (VN_SDK_MINIMUM_LIB_SIZE)
+diff --git a/src/api/src/event_dispatcher.cpp b/src/api/src/event_dispatcher.cpp
+index aecc686..37072f4 100644
+--- a/src/api/src/event_dispatcher.cpp
++++ b/src/api/src/event_dispatcher.cpp
+@@ -70,6 +70,7 @@ private:
+     void release() noexcept;
+     void eventLoop();
+     bool getNextEvent(Event& event);
++    void dispatch(Event& event, bool lockContext);
+ 
+     static bool diagnosticHandler(void* user, const LdcDiagSite* site, const LdcDiagRecord* record,
+                                   const LdcDiagValue* values, uint32_t valuesCount);
+@@ -92,7 +93,9 @@ private:
+ 
+ EventDispatcherImpl::EventDispatcherImpl(DecoderContext* context)
+     : m_context{context}
++#if VN_SDK_FEATURE(THREADING)
+     , m_eventThread{std::thread(&EventDispatcherImpl::eventLoop, this)}
++#endif
+     , m_threadExists{true}
+ {
+     assert(8 * sizeof(m_eventMask) >=
+@@ -132,10 +135,12 @@ void EventDispatcherImpl::release() noexcept
+     // of our loop.
+     //
+     // NB: Explicit qualification of method as this will be called during a destructor.
++#if VN_SDK_FEATURE(THREADING)
+     EventDispatcherImpl::generate(kFlushEvent, nullptr, nullptr, nullptr, 0);
+ 
+     m_eventThread.join();
+     m_eventThread = std::thread();
++#endif
+     m_threadExists = false;
+ }
+ 
+@@ -147,6 +152,18 @@ void EventDispatcherImpl::generate(uint8_t eventType, struct LdpPicture* picture
+         return;
+     }
+ 
++#if !VN_SDK_FEATURE(THREADING)
++    // Without threading there is no event thread: deliver the event on the caller's thread,
++    // inside the API call that generated it. The API lock is already held by that call, so
++    // the picture lookup must not take it again.
++    if (isFlush(eventType)) {
++        return;
++    }
++    Event event(eventType, picture, decodeInfo, data, dataSize);
++    dispatch(event, false);
++    return;
++#endif
++
+     const std::scoped_lock lock(m_eventQueueMutex);
+ 
+     // This may throw an exception if m_eventQueue.size() > SIZE_MAX, needs to be caught when
+@@ -171,7 +188,13 @@ void EventDispatcherImpl::eventLoop()
+             // down the thread.
+             return;
+         }
++        dispatch(event, true);
++    }
++}
+ 
++void EventDispatcherImpl::dispatch(Event& event, bool lockContext)
++{
++    {
+         if (m_eventCallback != nullptr) {
+             const LCEVC_DecoderHandle decoderHandle =
+                 m_context ? m_context->handle() : LCEVC_DecoderHandle{kInvalidHandle};
+@@ -183,9 +206,13 @@ void EventDispatcherImpl::eventLoop()
+ 
+             Handle<LdpPicture> pictureHandle{kInvalidHandle};
+             if (event.picture) {
+-                m_context->lock();
++                if (lockContext) {
++                    m_context->lock();
++                }
+                 pictureHandle = m_context->picturePool().reverseLookup(event.picture);
+-                m_context->unlock();
++                if (lockContext) {
++                    m_context->unlock();
++                }
+             }
+ 
+             m_eventCallback(decoderHandle, static_cast<LCEVC_Event>(event.eventType),
+diff --git a/src/api_utility/src/picture_layout.cpp b/src/api_utility/src/picture_layout.cpp
+index 7c52a92..85fcec6 100644
+--- a/src/api_utility/src/picture_layout.cpp
++++ b/src/api_utility/src/picture_layout.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdlib>
+ #include <string_view>
+ 
+ namespace lcevc_dec::utility {
+diff --git a/src/api_utility/src/threading.cpp b/src/api_utility/src/threading.cpp
+index aad21d5..5c9f4a9 100644
+--- a/src/api_utility/src/threading.cpp
++++ b/src/api_utility/src/threading.cpp
+@@ -64,7 +64,7 @@ bool setThreadName(std::string_view name)
+ {
+     if (!name.empty()) {
+ #if defined(__EMSCRIPTEN__)
+-        return true; // Don't set thread name in wasms
++        const int res = 0; // Don't set thread name in wasms
+ #elif defined(__ANDROID__) || defined(__linux__)
+         const int res = pthread_setname_np(pthread_self(), name.data());
+ #else // i.e. Apple
