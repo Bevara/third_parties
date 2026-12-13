@@ -1387,3 +1387,28 @@ mkdir -p $build_path/libsmacker
 cd $build_path/libsmacker
 emcc -c -fPIC -std=c99 -DNDEBUG ${EMCCFLAGS:--O3} $source_path/libsmacker/smacker.c -o smacker.o
 emar rcs libsmacker.a smacker.o
+
+echo "Building rockbox libwma"
+# Rockbox's fixed-point WMA v1/v2 decoder (lib/rbcodec/codecs/libwma, from
+# ffmpeg, LGPL-2.1+). The repository is about 230 MB for the four
+# directories used here, so it is fetched sparse and without blobs at a
+# pinned commit rather than as a submodule. rockbox-wma.patch fixes the
+# WMA v1 MDCT norm; rockbox-shim/ replaces the headers that would pull in
+# the rest of Rockbox (see its README).
+ROCKBOX_REV=14abb81c405c10a5d655ed4c35a255e5b87b41db
+cd $source_path
+if [ ! -d rockbox/.git ]; then
+  git clone -q --filter=blob:none --no-checkout https://github.com/Rockbox/rockbox.git rockbox
+fi
+git -C rockbox sparse-checkout set lib/rbcodec/codecs/libwma lib/rbcodec/codecs/lib lib/rbcodec/codecs/libasf
+git -C rockbox checkout -q -f $ROCKBOX_REV
+git -C rockbox apply $source_path/rockbox-wma.patch
+mkdir -p $build_path/rockbox-wma
+cd $build_path/rockbox-wma
+RB=$source_path/rockbox/lib/rbcodec/codecs
+for f in $RB/libwma/wmadeci.c $RB/libwma/wmafixed.c $RB/lib/ffmpeg_bitstream.c $RB/lib/mdct_lookup.c \
+         $RB/lib/fft-ffmpeg.c $RB/lib/mdct.c $source_path/rockbox-shim/rb_shim.c; do
+  emcc -c -fPIC ${EMCCFLAGS:--O2} -include $source_path/rockbox-shim/platform.h -I$source_path/rockbox-shim \
+       -I$RB/lib -I$RB -I$RB/.. -I$RB/libwma "$f" -o "$(basename "${f%.c}").o"
+done
+emar rcs librbwma.a wmadeci.o wmafixed.o ffmpeg_bitstream.o mdct_lookup.o fft-ffmpeg.o mdct.o rb_shim.o

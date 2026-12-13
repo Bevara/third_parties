@@ -1,0 +1,15 @@
+diff --git a/lib/rbcodec/codecs/libwma/wmadeci.c b/lib/rbcodec/codecs/libwma/wmadeci.c
+index fd852aa..4de0c60 100644
+--- a/lib/rbcodec/codecs/libwma/wmadeci.c
++++ b/lib/rbcodec/codecs/libwma/wmadeci.c
+@@ -1123,7 +1123,9 @@ static int wma_decode_block(WMADecodeContext *s)
+ 
+         if (s->version == 1)
+         {
+-             mdct_norm *= fixtoi32(fixsqrt32(itofix32(n4)));
++             /* sqrt(n4) kept in 16.16: truncating it to an integer
++              * scales 1024-sample blocks by 22/sqrt(512) = 0.972 */
++             mdct_norm = fixmul32(mdct_norm, fixsqrt32(itofix32(n4)));
+         }
+     }
+ 
