@@ -1412,3 +1412,17 @@ for f in $RB/libwma/wmadeci.c $RB/libwma/wmafixed.c $RB/lib/ffmpeg_bitstream.c $
        -I$RB/lib -I$RB -I$RB/.. -I$RB/libwma "$f" -o "$(basename "${f%.c}").o"
 done
 emar rcs librbwma.a wmadeci.o wmafixed.o ffmpeg_bitstream.o mdct_lookup.o fft-ffmpeg.o mdct.o rb_shim.o
+
+echo "Building openexr"
+# Only OpenEXRCore, the C library, is built. Threading is off: the side
+# modules have no threads, and OpenEXRCore leaves threading to its caller
+# anyway. deflate and zstd come from OpenEXR's vendored copies; Imath is
+# fetched only because the configure step of the C++ libraries asks for it.
+mkdir -p $build_path/openexr
+cd $build_path/openexr
+emcmake cmake $source_path/openexr -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" -DBUILD_SHARED_LIBS=OFF \
+  -DOPENEXR_ENABLE_THREADING=OFF -DOPENEXR_BUILD_TOOLS=OFF -DOPENEXR_BUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF \
+  -DOPENEXR_INSTALL=OFF -DOPENEXR_INSTALL_PKG_CONFIG=OFF -DOPENEXR_FORCE_INTERNAL_DEFLATE=ON \
+  -DOPENEXR_FORCE_INTERNAL_ZSTD=ON -DOPENEXR_FORCE_INTERNAL_OPENJPH=ON -DOPENEXR_FORCE_INTERNAL_IMATH=ON \
+  -DCMAKE_BUILD_TYPE=Release
+emmake make "${MAKEFLAGS}" OpenEXRCore

@@ -268,3 +268,6 @@
 [submodule "libsmacker"]
 	path = libsmacker
 	url = https://github.com/greg-kennedy/libsmacker.git
+[submodule "openexr"]
+	path = openexr
+	url = https://github.com/AcademySoftwareFoundation/openexr.git
