@@ -1426,3 +1426,17 @@ emcmake cmake $source_path/openexr -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-f
   -DOPENEXR_FORCE_INTERNAL_ZSTD=ON -DOPENEXR_FORCE_INTERNAL_OPENJPH=ON -DOPENEXR_FORCE_INTERNAL_IMATH=ON \
   -DCMAKE_BUILD_TYPE=Release
 emmake make "${MAKEFLAGS}" OpenEXRCore
+
+echo "Building basis_universal"
+# The transcoder only: one C++ file, and the Zstandard decoder that Basis
+# Universal vendors for supercompressed KTX2. No exceptions and no RTTI, so
+# that the module imports none of the C++ runtime's exception machinery,
+# which the solvers do not export; the transcoder uses neither. NDEBUG
+# drops its assert()s, whose __assert_fail no solver exports either.
+mkdir -p $build_path/basis_universal
+cd $build_path/basis_universal
+BU=$source_path/basis_universal
+em++ -c -fPIC ${EMCCFLAGS:--O2} -std=c++17 -fno-exceptions -fno-rtti -DNDEBUG -DBASISD_SUPPORT_KTX2=1 \
+     -DBASISD_SUPPORT_KTX2_ZSTD=1 -I$BU/zstd $BU/transcoder/basisu_transcoder.cpp -o basisu_transcoder.o
+emcc -c -fPIC ${EMCCFLAGS:--O2} -DNDEBUG $BU/zstd/zstddeclib.c -o zstddeclib.o
+emar rcs libbasisu_transcoder.a basisu_transcoder.o zstddeclib.o

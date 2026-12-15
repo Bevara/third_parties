@@ -271,3 +271,6 @@
 [submodule "openexr"]
 	path = openexr
 	url = https://github.com/AcademySoftwareFoundation/openexr.git
+[submodule "basis_universal"]
+	path = basis_universal
+	url = https://github.com/BinomialLLC/basis_universal.git
