@@ -274,3 +274,6 @@
 [submodule "basis_universal"]
 	path = basis_universal
 	url = https://github.com/BinomialLLC/basis_universal.git
+[submodule "dsd2pcm"]
+	path = dsd2pcm
+	url = https://github.com/clivem/dsd2pcm.git

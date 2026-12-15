@@ -1440,3 +1440,12 @@ em++ -c -fPIC ${EMCCFLAGS:--O2} -std=c++17 -fno-exceptions -fno-rtti -DNDEBUG -D
      -DBASISD_SUPPORT_KTX2_ZSTD=1 -I$BU/zstd $BU/transcoder/basisu_transcoder.cpp -o basisu_transcoder.o
 emcc -c -fPIC ${EMCCFLAGS:--O2} -DNDEBUG $BU/zstd/zstddeclib.c -o zstddeclib.o
 emar rcs libbasisu_transcoder.a basisu_transcoder.o zstddeclib.o
+
+echo "Building dsd2pcm"
+# dsd2pcm (Sebastian Gesemann, BSD-2-Clause): the 96-tap lowpass filter that
+# takes 1-bit DSD to PCM at an eighth of its rate. One C file with no
+# dependency; its command line program (main.cpp, noiseshape.c) is not built.
+mkdir -p $build_path/dsd2pcm
+cd $build_path/dsd2pcm
+emcc -c -fPIC ${EMCCFLAGS:--O2} $source_path/dsd2pcm/dsd2pcm.c -o dsd2pcm.o
+emar rcs libdsd2pcm.a dsd2pcm.o
