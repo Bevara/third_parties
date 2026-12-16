@@ -1449,3 +1449,23 @@ mkdir -p $build_path/dsd2pcm
 cd $build_path/dsd2pcm
 emcc -c -fPIC ${EMCCFLAGS:--O2} $source_path/dsd2pcm/dsd2pcm.c -o dsd2pcm.o
 emar rcs libdsd2pcm.a dsd2pcm.o
+
+echo "Building libdv"
+# libdv 1.0.0 (LGPL-2.1+): DV at 25 Mb/s, picture and sound. Only the decoder is
+# compiled, by hand: configure and the Makefiles of 2009 know neither wasm nor a
+# build without the x86 assembler. Without that assembler the library fell back
+# on a transform of 4096 multiplications per block, on weights rounded to
+# integers; libdv.patch makes it separable and exact, and stops a damaged block
+# from writing outside of its coefficients.
+cd $source_path
+wget -nc https://downloads.sourceforge.net/project/libdv/libdv/1.0.0/libdv-1.0.0.tar.gz
+tar -xf libdv-1.0.0.tar.gz
+patch -p1 -d $source_path/libdv-1.0.0 < $source_path/libdv.patch
+mkdir -p $build_path/libdv
+cd $build_path/libdv
+rm -f *.o
+for f in dv dct idct_248 weighting quant vlc place parse bitstream YUY2 YV12 rgb audio util; do
+  emcc -c -fPIC ${EMCCFLAGS:--O3} -std=gnu99 -DDV_DECODER_ONLY -DHAVE_ENDIAN_H=1 \
+       -I$source_path/libdv-1.0.0 -I$source_path/libdv-1.0.0/libdv $source_path/libdv-1.0.0/libdv/$f.c -o $f.o
+done
+emar rcs libdv.a *.o
