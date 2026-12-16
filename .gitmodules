@@ -277,3 +277,15 @@
 [submodule "dsd2pcm"]
 	path = dsd2pcm
 	url = https://github.com/clivem/dsd2pcm.git
+[submodule "libcdr"]
+	path = libcdr
+	url = https://github.com/LibreOffice/libcdr.git
+[submodule "librevenge"]
+	path = librevenge
+	url = https://git.code.sf.net/p/libwpd/librevenge
+[submodule "lcms2"]
+	path = lcms2
+	url = https://github.com/mm2/Little-CMS.git
+[submodule "lunasvg"]
+	path = lunasvg
+	url = https://github.com/sammycage/lunasvg.git

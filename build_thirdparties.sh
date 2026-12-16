@@ -1469,3 +1469,70 @@ for f in dv dct idct_248 weighting quant vlc place parse bitstream YUY2 YV12 rgb
        -I$source_path/libdv-1.0.0 -I$source_path/libdv-1.0.0/libdv $source_path/libdv-1.0.0/libdv/$f.c -o $f.o
 done
 emar rcs libdv.a *.o
+
+echo "Building libcdr"
+# libcdr (LibreOffice's Document Liberation Project, MPL-2.0): CorelDRAW
+# documents (CDR, CDT) and exchange files (CMX). It hands the drawing to
+# librevenge's callbacks; lunasvg's 2D rasterizer (plutovg, MIT) draws them and
+# lcms2 (MIT) converts the colours. libcdr.patch reads what libcdr leaves out of
+# CorelDRAW 1 and 2 files: the texts, the arrowheads, the corners and ends of
+# the lines, and the transformations of nested groups.
+#
+# libcdr and librevenge throw C++ exceptions as a matter of course, and the
+# solvers export nothing to throw or catch one. The module brings the whole
+# runtime with it instead: everything is compiled with -fwasm-exceptions, and
+# the four archives that implement them (with setjmp, used by plutovg) are
+# copied next to the library. update_libs.sh links none of this to the solver.
+git -C $source_path/libcdr apply --check ../libcdr.patch 2>/dev/null && git -C $source_path/libcdr apply ../libcdr.patch
+embuilder build --pic libc++-legacyexcept libc++abi-legacyexcept libunwind-legacyexcept libemcc-legacysjlj
+mkdir -p $build_path/libcdr
+cd $build_path/libcdr
+rm -f *.o *.a
+EH="-fPIC -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -DNDEBUG ${EMCCFLAGS:--O2}"
+CDR_INC="-I$source_path/libcdr/inc -I$source_path/librevenge/inc -I$source_path/librevenge/src/lib -I$source_path/lcms2/include"
+for f in $source_path/libcdr/src/lib/*.cpp; do
+  em++ -c $EH -std=c++17 -w $CDR_INC -sUSE_ZLIB=1 -sUSE_BOOST_HEADERS=1 "$f" -o "cdr_$(basename "${f%.cpp}").o" &
+done
+wait
+# (only what libcdr uses of librevenge: no text, spreadsheet or HTML generator)
+for f in RVNGBinaryData RVNGMemoryStream RVNGProperty RVNGPropertyList RVNGPropertyListVector RVNGString RVNGStringVector \
+         RVNGStreamImplementation RVNGDirectoryStream RVNGOLEStream RVNGZipStream RVNGSVGDrawingGenerator; do
+  em++ -c $EH -std=c++17 -w $CDR_INC -sUSE_ZLIB=1 -sUSE_BOOST_HEADERS=1 $source_path/librevenge/src/lib/$f.cpp -o rvng_$f.o &
+done
+wait
+for f in $source_path/lcms2/src/*.c; do
+  emcc -c $EH -w -DCMS_NO_PTHREADS -I$source_path/lcms2/include "$f" -o "lcms_$(basename "${f%.c}").o" &
+done
+wait
+emar rcs libcdr.a cdr_*.o rvng_*.o lcms_*.o
+for f in $source_path/lunasvg/plutovg/source/*.c; do
+  emcc -c $EH -w -DPLUTOVG_BUILD -DPLUTOVG_BUILD_STATIC -DPLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD \
+       -I$source_path/lunasvg/plutovg/include "$f" -o "vg_$(basename "${f%.c}").o" &
+done
+for f in $source_path/lunasvg/source/*.cpp; do
+  em++ -c $EH -std=c++17 -w -DLUNASVG_BUILD -DLUNASVG_BUILD_STATIC -DPLUTOVG_BUILD_STATIC -I$source_path/lunasvg/include \
+       -I$source_path/lunasvg/plutovg/include "$f" -o "svg_$(basename "${f%.cpp}").o" &
+done
+wait
+emar rcs liblunasvg.a vg_*.o svg_*.o
+# the runtime: exceptions, setjmp, and iconv, which no solver exports either
+# (musl's, on a locale of its own: its own one is the solver's)
+PIC=$(em-config CACHE)/sysroot/lib/wasm32-emscripten/pic
+MUSL=$(dirname $(which emcc))/system/lib/libc/musl
+cp $PIC/libc++-legacyexcept.a $PIC/libc++abi-legacyexcept.a $PIC/libunwind-legacyexcept.a .
+emar x $PIC/libemcc-legacysjlj.a emscripten_setjmp.o __c_longjmp.o
+mkdir -p iconv_local
+cat > iconv_local/locale_impl.h <<'EOF'
+#include <locale.h>
+static locale_t iconv_locale;
+#define CURRENT_LOCALE iconv_locale
+#define UTF8_LOCALE ((locale_t)0)
+EOF
+emcc -c -fPIC ${EMCCFLAGS:--O2} -w -D_GNU_SOURCE -Iiconv_local $MUSL/src/locale/iconv.c -o iconv_local.o
+emar rcs libruntime.a emscripten_setjmp.o __c_longjmp.o iconv_local.o
+# This C++ library is the module's own, the solver has another, and a symbol
+# that both define resolves to the solver's. Mixing them is silently wrong
+# (std::ctype's facet number: base64 pictures lost their last bytes), so this one
+# goes by another namespace, of the same length: std::_BV for std::__2. The
+# sources of the filter follow with their own __config_site (update_libs.sh).
+perl -pi -e 's/St3__2/St3_BV/g' *.a

@@ -1,0 +1,238 @@
+diff --git a/src/lib/CDRParser.cpp b/src/lib/CDRParser.cpp
+index ea7f840..95bc9f1 100644
+--- a/src/lib/CDRParser.cpp
++++ b/src/lib/CDRParser.cpp
+@@ -307,7 +307,7 @@ unsigned long getTotalLength(const std::vector<std::unique_ptr<librevenge::RVNGI
+ 
+ libcdr::CDRParser::CDRParser(const std::vector<std::unique_ptr<librevenge::RVNGInputStream>> &externalStreams, libcdr::CDRCollector *collector)
+   : CommonParser(collector), m_externalStreams(externalStreams),
+-    m_fonts(), m_fillStyles(), m_lineStyles(), m_arrows(), m_version(0), m_waldoOutlId(0), m_waldoFillId(0),
++    m_fonts(), m_fillStyles(), m_lineStyles(), m_arrows(), m_version(0), m_waldoOutlId(0), m_waldoFillId(0), m_waldoTrafo(),
+     m_layerLevel(0), m_layerFlagsPending(false), m_skipLayer(false), m_inCompressedList(false),
+     m_inflatedSize(0),
+     m_externalReadLimit(2 * getTotalLength(externalStreams)), m_externalBytesRead(0), m_textCount4(0),
+@@ -341,6 +341,11 @@ bool libcdr::CDRParser::parseWaldo(librevenge::RVNGInputStream *input)
+     input->seek(offsets[0], librevenge::RVNG_SEEK_SET);
+     CDR_DEBUG_MSG(("CDRParser::parseWaldo, Mcfg offset 0x%x\n", (unsigned)input->tell()));
+     readMcfg(input, 275);
++    if (offsets[2])
++    {
++      input->seek(offsets[2], librevenge::RVNG_SEEK_SET);
++      readWaldoFonts(input);
++    }
+     std::vector<WaldoRecordInfo> records;
+     std::map<unsigned, WaldoRecordInfo> records2;
+     std::map<unsigned, WaldoRecordInfo> records3;
+@@ -511,8 +516,11 @@ bool libcdr::CDRParser::parseWaldoStructure(librevenge::RVNGInputStream *input,
+       {
+         m_collector->collectGroup((unsigned)(waldoStack.size()));
+         m_collector->collectSpnd(waldoStack.top().m_id);
++        // (its own transformation, then those of the groups around it: the parts of a group held
++        // by a transformed one stayed behind, at another scale)
+         CDRTransforms trafos;
+-        trafos.append(waldoStack.top().m_trafo);
++        for (std::stack<WaldoRecordType1> around(waldoStack); !around.empty(); around.pop())
++          trafos.append(around.top().m_trafo);
+         m_collector->collectTransform(trafos, true);
+       }
+       iter1 = records1.find(waldoStack.top().m_child);
+@@ -528,7 +536,9 @@ bool libcdr::CDRParser::parseWaldoStructure(librevenge::RVNGInputStream *input,
+       std::map<unsigned, WaldoRecordInfo>::const_iterator iter2 = records2.find(waldoStack.top().m_child);
+       if (iter2 == records2.end())
+         return false;
++      m_waldoTrafo = waldoStack.top().m_trafo;   // (an object can have one too)
+       readWaldoRecord(input, iter2->second);
++      m_waldoTrafo = CDRTransform();
+       while (!waldoStack.empty() && !waldoStack.top().m_next)
+         waldoStack.pop();
+       m_collector->collectLevel((unsigned)(waldoStack.size()));
+@@ -564,6 +574,10 @@ void libcdr::CDRParser::readWaldoRecord(librevenge::RVNGInputStream *input, cons
+   case 6:
+     readWaldoBmpf(input, info.id);
+     break;
++  case 8:
++    input->seek(2, librevenge::RVNG_SEEK_CUR);
++    readArrowhead(input, info.id);
++    break;
+   default:
+     break;
+   }
+@@ -606,6 +620,7 @@ void libcdr::CDRParser::readWaldoTrfd(librevenge::RVNGInputStream *input)
+   CDR_DEBUG_MSG(("CDRParser::readWaldoTrfd %f %f %f %f %f %f %u\n", v0, v1, x0, v3, v4, y0, m_version));
+   CDRTransforms trafos;
+   trafos.append(v0, v1, x0, v3, v4, y0);
++  trafos.append(m_waldoTrafo);
+   m_collector->collectTransform(trafos, m_version < 400);
+ }
+ 
+@@ -638,8 +653,8 @@ void libcdr::CDRParser::readWaldoLoda(librevenge::RVNGInputStream *input, unsign
+       readEllipse(input);
+     else if (chunkType == 0x02) // Line and curve
+       readLineAndCurve(input);
+-    /* else if (chunkType == 0x03) // Text
+-            readText(input); */
++    else if (chunkType == 0x03) // Artistic text
++      readWaldoText(input, (unsigned)startPosition);
+     else if (chunkType == 0x04) // Bitmap
+       readBitmap(input);
+   }
+@@ -653,6 +668,88 @@ constexpr unsigned MAX_RECORD_NESTING = 1 << 10;
+ // The largest real file inflates to about 38 MB in all.
+ constexpr unsigned long MAX_INFLATED_SIZE = 256 << 20;
+ 
++// CorelDRAW 2's fonts: a count, then for each its number and the name of its file, on 80 bytes
++// ("swz.wfn" is Switzerland, its Helvetica)
++void libcdr::CDRParser::readWaldoFonts(librevenge::RVNGInputStream *input)
++{
++  static const struct
++  {
++    const char *file;
++    const char *name;
++  } names[] =
++  {
++    {"swz", "Switzerland"}, {"avalon", "Avalon"}, {"brooklyn", "Brooklyn"}, {"toronto", "Toronto"}, {"timpani", "Timpani"},
++    {"newbruns", "New Brunswick"}, {"palmsprg", "Palm Springs"}, {"gatineau", "Gatineau"}, {"monospac", "Monospaced"}
++  };
++  unsigned count = readU16(input);
++  if (count > getRemainingLength(input) / 84)
++    count = getRemainingLength(input) / 84;
++  for (; count; --count)
++  {
++    const unsigned id = readU32(input);
++    std::string file;
++    const long start = input->tell();
++    for (unsigned i = 0; i < 80; ++i)
++    {
++      const char c = (char)readU8(input);
++      if (!c || c == '.')
++        break;
++      file.push_back(c >= 'A' && c <= 'Z' ? (char)(c + 32) : c);
++    }
++    input->seek(start + 80, librevenge::RVNG_SEEK_SET);
++    std::string name(file);
++    for (const auto &known : names)
++      if (!file.compare(0, std::string(known.file).size(), known.file))
++        name = known.name + std::string(" ") + file;
++    m_fonts[id] = CDRFont(librevenge::RVNGString(name.c_str()), 0);
++  }
++}
++
++// CorelDRAW 2's artistic texts: the font's number, its style (1 normal, 2 bold, 4 italic, 8 bold
++// italic), its size, the character, word, line and paragraph spacings (percents), the alignment at
++// byte 0x15, the number of characters at 0x1f, then two bytes a character: flags (always 0 in the
++// files seen) and the character. Lines end in CR LF. The text sits at the origin of its
++// transformation. They were not read: the signs of the first CorelDRAW clip art had no words.
++void libcdr::CDRParser::readWaldoText(librevenge::RVNGInputStream *input, unsigned textId)
++{
++  CDRStyle style;
++  const unsigned fontId = readU16(input);
++  const std::map<unsigned, CDRFont>::const_iterator iterFont = m_fonts.find(fontId);
++  if (iterFont != m_fonts.end())
++    style.m_fontName = iterFont->second.m_name;
++  style.m_charSet = 0;
++  const unsigned char fontStyle = readU8(input);
++  style.m_fontWeight = fontStyle == 2 || fontStyle == 8 ? 700 : 400;
++  style.m_fontItalic = fontStyle == 4 || fontStyle == 8 ? 2 : 1;
++  style.m_fontSize = readCoordinate(input);
++  style.m_charSpacing = readS16(input) / 100.0;
++  style.m_wordSpacing = readS16(input) / 100.0;
++  style.m_hasCharSpacing = true;
++  style.m_lineSpacing = readU16(input) / 100.0;
++  input->seek(10, librevenge::RVNG_SEEK_CUR);
++  style.m_align = readU8(input);
++  input->seek(9, librevenge::RVNG_SEEK_CUR);
++  unsigned numChars = readU32(input);
++  if (numChars > getRemainingLength(input) / 2)
++    numChars = getRemainingLength(input) / 2;
++  std::vector<unsigned char> textData;
++  for (unsigned i = 0; i < numChars; ++i)
++  {
++    input->seek(1, librevenge::RVNG_SEEK_CUR);
++    const unsigned char character = readU8(input);
++    if (character == 0x0a && !textData.empty() && textData.back() == 0x0d)
++      continue;
++    textData.push_back(character == 0x8e ? 0x95 : character);   // (its fonts' bullet)
++  }
++  if (textData.empty())
++    return;
++  std::map<unsigned, CDRStyle> styles;
++  styles[0] = style;
++  m_collector->collectText(textId, 0, textData, std::vector<unsigned char>(textData.size(), 0), styles);
++  m_collector->collectSpnd(textId);
++  m_collector->collectArtisticText(0.0, 0.0, true);
++}
++
+ bool libcdr::CDRParser::parseRecords(librevenge::RVNGInputStream *input, const std::vector<unsigned> &blockLengths, unsigned level)
+ {
+   if (!input)
+@@ -1230,6 +1327,11 @@ void libcdr::CDRParser::readArrw(librevenge::RVNGInputStream *input, unsigned le
+     throw GenericException();
+   unsigned arrowId = readU32(input);
+   input->seek(m_version < 600 ? 2 : 4, librevenge::RVNG_SEEK_CUR);
++  readArrowhead(input, arrowId);
++}
++
++void libcdr::CDRParser::readArrowhead(librevenge::RVNGInputStream *input, unsigned arrowId)
++{
+   unsigned long pointNum = readU16(input);
+   const unsigned short pointSize = 2 * (m_precision == PRECISION_16BIT ? 2 : 4) + 1;
+   const unsigned long maxLength = getRemainingLength(input);
+@@ -1338,6 +1440,29 @@ void libcdr::CDRParser::readWaldoOutl(librevenge::RVNGInputStream *input)
+   double angle = readAngle(input);
+   libcdr::CDRColor color = readColor(input);
+   input->seek(7, librevenge::RVNG_SEEK_CUR);
++  if (m_version < 300)
++  {
++    // CorelDRAW 1 and 2: the corners, the two ends (0 to 2 as later, 3 an arrowhead), then, in
++    // CorelDRAW 2, the numbers of the arrowheads (it was read as a count of dashes and what
++    // follows them, past the end of the structure: no round corners, no arrowheads)
++    const unsigned short join = readU16(input);
++    const unsigned short startCap = readU8(input), endCap = readU8(input);
++    std::shared_ptr<const CDRPath> markers[2];
++    if (m_version >= 200)
++    {
++      input->seek(11, librevenge::RVNG_SEEK_CUR);
++      for (auto &marker : markers)
++      {
++        const auto found = m_arrows.find(readU16(input));
++        if (found != m_arrows.end())
++          marker = found->second;
++      }
++    }
++    const unsigned short caps = startCap < 3 ? startCap : endCap < 3 ? endCap : 0;
++    m_collector->collectLineStyle(++m_waldoOutlId, CDRLineStyle(lineType, caps, join, lineWidth, stretch, angle, color, std::vector<unsigned>(), startCap == 3 ? markers[0] : nullptr, endCap == 3 ? markers[1] : nullptr));
++    m_collector->collectLineStyleId(m_waldoOutlId);
++    return;
++  }
+   unsigned short numDash = readU8(input);
+   long fixPosition = input->tell();
+   std::vector<unsigned> dashArray;
+diff --git a/src/lib/CDRParser.h b/src/lib/CDRParser.h
+index 99d3614..2b0e9d1 100644
+--- a/src/lib/CDRParser.h
++++ b/src/lib/CDRParser.h
+@@ -61,6 +61,8 @@ private:
+   void readWaldoOutl(librevenge::RVNGInputStream *input);
+   void readWaldoFill(librevenge::RVNGInputStream *input);
+   void readWaldoLoda(librevenge::RVNGInputStream *input, unsigned length);
++  void readWaldoText(librevenge::RVNGInputStream *input, unsigned textId);
++  void readWaldoFonts(librevenge::RVNGInputStream *input);
+   void readOpacity(librevenge::RVNGInputStream *input, unsigned length);
+   void readTrfd(librevenge::RVNGInputStream *input, unsigned length);
+   void readFild(librevenge::RVNGInputStream *input, unsigned length);
+@@ -70,6 +72,7 @@ private:
+   void readMcfg(librevenge::RVNGInputStream *input, unsigned length);
+   void readPath(librevenge::RVNGInputStream *input);
+   void readArrw(librevenge::RVNGInputStream *input, unsigned length);
++  void readArrowhead(librevenge::RVNGInputStream *input, unsigned arrowId);
+   void readPolygonCoords(librevenge::RVNGInputStream *input);
+   void readPolygonTransform(librevenge::RVNGInputStream *input);
+   void readBmp(librevenge::RVNGInputStream *input, unsigned length);
+@@ -112,6 +115,7 @@ private:
+   unsigned m_version;
+   unsigned m_waldoOutlId;
+   unsigned m_waldoFillId;
++  CDRTransform m_waldoTrafo;   // a CorelDRAW 2 object's, over the one of its shape
+   unsigned m_layerLevel;
+   bool m_layerFlagsPending;
+   bool m_skipLayer;
