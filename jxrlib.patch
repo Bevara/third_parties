@@ -1,0 +1,152 @@
+diff --git a/image/decode/segdec.c b/image/decode/segdec.c
+index fb83f2b..8aa74f3 100644
+--- a/image/decode/segdec.c
++++ b/image/decode/segdec.c
+@@ -357,7 +357,7 @@ Int _FORCEINLINE DecodeSignificantRun (Int iMaxRun, struct CAdaptiveHuffman *pAH
+ {
+     Int iIndex;
+     static const Int aRemap[] = {1,2,3,5,7,   1,2,3,5,7,   /*1,2,3,4,6,  */1,2,3,4,5 };
+-    Int iBin = gSignificantRunBin[iMaxRun];
++    Int iBin;
+     Int iRun = 0, iFLC = 0;
+ 
+     if (iMaxRun < 5) {
+@@ -375,6 +375,13 @@ Int _FORCEINLINE DecodeSignificantRun (Int iMaxRun, struct CAdaptiveHuffman *pAH
+         }
+         return 4;
+     }
++    /* A damaged stream can ask for a run past the 15 entries of the table:
++     * DecodeBlockHighpass wraps its position to 0, which makes 15 - 0. A
++     * run longer than the room left would also carry the callers' position
++     * past the 16 coefficients of the block. */
++    if (iMaxRun > 14)
++        iMaxRun = 14;
++    iBin = gSignificantRunBin[iMaxRun];
+     iIndex = _getHuffShort (pAHexpt->m_hufDecTable, pIO);
+     iIndex += iBin * 5;
+     iRun = aRemap[iIndex];
+@@ -382,7 +389,7 @@ Int _FORCEINLINE DecodeSignificantRun (Int iMaxRun, struct CAdaptiveHuffman *pAH
+     if (iFLC) {
+         iRun += _getBit16 (pIO, iFLC);
+     }
+-    return iRun;
++    return iRun > iMaxRun ? iMaxRun : iRun;
+ }
+ 
+ #ifndef X86OPT_INLINE
+@@ -899,6 +906,8 @@ Int DecodeMacroblockLowpass (CWMImageStrCodec * pSC, CCodingContext *pContext,
+ 
+                 for (k = 0; k < iNumNonzero; k++) {
+                     iIndex += aRLCoeffs[k * 2];
++                    if (iIndex > 15) /* damaged stream: past the block */
++                        break;
+ 					pCoeffs[pScan[iIndex].uScan] = aRLCoeffs[k * 2 + 1];
+ 					pScan[iIndex].uTotal++;
+ 					if (pScan[iIndex].uTotal > pScan[iIndex - 1].uTotal) {
+diff --git a/image/decode/strdec.c b/image/decode/strdec.c
+index 83ef03a..ee853a1 100644
+--- a/image/decode/strdec.c
++++ b/image/decode/strdec.c
+@@ -2872,6 +2872,8 @@ Int ReadImagePlaneHeader(CWMImageInfo* pII, CWMIStrCodecParam *pSCP,
+             pSC->cNumChannels = 4;
+             break;
+         default:
++            /* 5, the reserved CMYKDIRECT: no channel, and no buffer for them */
++            FailIf(TRUE, WMP_errUnsupportedFormat);
+             break;
+     }
+ 
+@@ -2962,7 +2964,8 @@ Int ReadWMIHeader(
+ // 0
+     /** signature **/
+     Call(pWS->Read(pWS, szMS, sizeof(szMS)));
+-    FailIf(szMS != (U8 *) strstr((char *) szMS, "WMPHOTO"), WMP_errUnsupportedFormat);
++    /* (memcmp: the 8 bytes read have no terminator of their own) */
++    FailIf(memcmp(szMS, "WMPHOTO", 7) != 0, WMP_errUnsupportedFormat);
+     //================================
+     Call(attach_SB(pSB, pWS));
+ 
+@@ -3012,6 +3015,8 @@ pSCP->bdBitDepth = BD_LONG; // remove when optimization is done
+         pII->bdBitDepth = BD_1;
+         pSCP->bBlackWhite = 1;
+     }
++    /* both index tables of a fixed size (cbChannels in initLookupTables) */
++    FailIf(pII->bdBitDepth >= BDB_MAX || pII->cfColorFormat >= CFT_MAX, WMP_errUnsupportedFormat);
+ 
+ // 12 - Variable length fields
+ // size
+diff --git a/jxrgluelib/JXRGlueJxr.c b/jxrgluelib/JXRGlueJxr.c
+index 1745acf..46a8eda 100644
+--- a/jxrgluelib/JXRGlueJxr.c
++++ b/jxrgluelib/JXRGlueJxr.c
+@@ -1569,7 +1569,7 @@ ERR ParsePFDEntry(
+ 
+         case WMP_tagTransformation:
+             FailIf(1 != uCount, WMP_errUnsupportedFormat);
+-            assert(uValue < O_MAX);
++            FailIf(uValue >= O_MAX, WMP_errUnsupportedFormat);
+             pID->WMP.fOrientationFromContainer = TRUE;
+             pID->WMP.oOrientationFromContainer = uValue;
+             break;
+@@ -1804,7 +1804,8 @@ ERR ReadContainer(
+     //================================
+     // Header
+     Call(pWS->Read(pWS, szSig, sizeof(szSig))); offPos += 2;
+-    FailIf(szSig != strstr(szSig, "II"), WMP_errUnsupportedFormat);
++    /* (memcmp: the 2 bytes read have no terminator of their own) */
++    FailIf(memcmp(szSig, "II", 2) != 0, WMP_errUnsupportedFormat);
+ 
+     Call(GetUShort(pWS, offPos, &uWmpID)); offPos += 2;
+     FailIf(WMP_valWMPhotoID != (0x00FF & uWmpID), WMP_errUnsupportedFormat);
+@@ -2103,6 +2104,10 @@ ERR PKImageDecode_Copy_WMP(
+         if (0 == pID->WMP.DecoderCurrAlphaMBRow) // add this to WMP struct!
+         {
+             FailIf(ICERR_OK != ImageStrDecInit(&pID->WMP.wmiI_Alpha, &pID->WMP.wmiSCP_Alpha, &pID->WMP.ctxSC_Alpha), WMP_errFail);
++            /* the planar alpha is a codestream of its own, whose size replaces the
++             * one given to ImageStrDecInit: in a damaged file it can differ from the
++             * image's, which the rows asked for and the buffer follow */
++            FailIf(pID->WMP.wmiI_Alpha.cWidth != pID->WMP.wmiI.cWidth || pID->WMP.wmiI_Alpha.cHeight != pID->WMP.wmiI.cHeight, WMP_errUnsupportedFormat);
+         }
+         
+         // Re-entrant mode incurs 1 MBR delay, so to get 0th MBR, we have to ask for 1st MBR
+@@ -2116,6 +2121,10 @@ ERR PKImageDecode_Copy_WMP(
+             pID->WMP.DecoderCurrAlphaMBRow = 0;
+             FailIf(ICERR_OK != ImageStrDecTerm(pID->WMP.ctxSC_Alpha), WMP_errFail);
+             FailIf(ICERR_OK != ImageStrDecInit(&pID->WMP.wmiI_Alpha, &pID->WMP.wmiSCP_Alpha, &pID->WMP.ctxSC_Alpha), WMP_errFail);
++            /* the planar alpha is a codestream of its own, whose size replaces the
++             * one given to ImageStrDecInit: in a damaged file it can differ from the
++             * image's, which the rows asked for and the buffer follow */
++            FailIf(pID->WMP.wmiI_Alpha.cWidth != pID->WMP.wmiI.cWidth || pID->WMP.wmiI_Alpha.cHeight != pID->WMP.wmiI.cHeight, WMP_errUnsupportedFormat);
+         }
+ 
+         for (i = (U32)pID->WMP.DecoderCurrAlphaMBRow; i < cMBRow; i++)
+@@ -2134,6 +2143,10 @@ ERR PKImageDecode_Copy_WMP(
+         wmiBI.pv = pb;
+ #else
+         FailIf(ICERR_OK != ImageStrDecInit(&pID->WMP.wmiI_Alpha, &pID->WMP.wmiSCP_Alpha, &pID->WMP.ctxSC_Alpha), WMP_errFail);
++        /* the planar alpha is a codestream of its own, whose size replaces the
++         * one given to ImageStrDecInit: in a damaged file it can differ from the
++         * image's, which the rows asked for and the buffer follow */
++        FailIf(pID->WMP.wmiI_Alpha.cWidth != pID->WMP.wmiI.cWidth || pID->WMP.wmiI_Alpha.cHeight != pID->WMP.wmiI.cHeight, WMP_errUnsupportedFormat);
+         FailIf(ICERR_OK != ImageStrDecDecode(pID->WMP.ctxSC_Alpha, &wmiBI), WMP_errFail);
+         FailIf(ICERR_OK != ImageStrDecTerm(pID->WMP.ctxSC_Alpha), WMP_errFail);
+ #endif //REENTRANT_MODE
+diff --git a/jxrgluelib/JXRMeta.c b/jxrgluelib/JXRMeta.c
+index 3fd2f79..042ee63 100644
+--- a/jxrgluelib/JXRMeta.c
++++ b/jxrgluelib/JXRMeta.c
+@@ -748,13 +748,12 @@ ERR ReadPropvar(__in_ecount(1) struct WMPStream* pWS,
+             }
+             else
+             {
+-                assert(FALSE); // NYI
++                /* a damaged file as much as a missing feature: refused */
+                 FailIf(TRUE, WMP_errNotYetImplemented);
+             }
+             break;
+ 
+         default:
+-            assert(FALSE); // Unhandled type
+             FailIf(TRUE, WMP_errNotYetImplemented);
+             break;
+     }

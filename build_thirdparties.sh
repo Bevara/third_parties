@@ -746,12 +746,27 @@ emmake make "${MAKEFLAGS}" libjbig2dec.la
 echo "Building jxrlib"
 mkdir -p $build_path/jxrlib
 cd $source_path/jxrlib
+# jxrlib.patch: what a damaged file could make the decoder read or write out
+# of bounds - a run of zeros past its 15-entry table and past the 16
+# coefficients of a block, the reserved colour format 5 that leaves a plane
+# without channels (and its buffers NULL, which wasm does not trap), a planar
+# alpha of another size than the image, strstr on signatures read without a
+# terminator - and three asserts turned into the error that follows them.
+# The asserts left are caught by the filter (jxr_assertion_failed).
+git apply --check ../jxrlib.patch 2>/dev/null && git apply ../jxrlib.patch
 # CFLAGS has to be restated in full because the makefile assigns it
 # unconditionally, and the three -Wno-error flags are needed because jxrlib
 # predates C99 conformance being enforced: _byteswap_ulong is defined in
 # strcodec.c but declared in no header, and JXRGlue passes typed pointers to
 # void** parameters. Same relaxations Debian carries as patches.
 PATH=$build_path/emar-shim:$PATH emmake make CC=emcc DIR_BUILD=$build_path/jxrlib CFLAGS="-I. -Icommon/include -Iimage/sys -D__ANSI__ -DDISABLE_PERF_MEASUREMENT -w -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion -fPIC -O2" $build_path/jxrlib/libjpegxr.a $build_path/jxrlib/libjxrglue.a
+# the libjxr filter turns those asserts into a longjmp, with wasm exceptions:
+# the two objects that implement it, which no solver exports
+cd $build_path/jxrlib
+embuilder build --pic libemcc-legacysjlj
+emar x $(em-config CACHE)/sysroot/lib/wasm32-emscripten/pic/libemcc-legacysjlj.a emscripten_setjmp.o __c_longjmp.o
+rm -f libruntime.a
+emar rcs libruntime.a emscripten_setjmp.o __c_longjmp.o
 
 echo "Building libexif"
 cd $source_path/libexif
@@ -1407,6 +1422,30 @@ mkdir -p $build_path/libsmacker
 cd $build_path/libsmacker
 emcc -c -fPIC -std=c99 -DNDEBUG ${EMCCFLAGS:--O3} $source_path/libsmacker/smacker.c -o smacker.o
 emar rcs libsmacker.a smacker.o
+
+echo "Building libfreeaptx"
+# libfreeaptx (LGPL-2.1+): aptX and aptX HD, the codec derived from ffmpeg 4.0
+# and kept as one C file. Its Makefile builds a shared library and two command
+# line tools; only the library is wanted here, so the file is compiled
+# directly. No threads, no intrinsics (the -mavx2 its README suggests is an
+# optional speed-up for native x86 builds).
+mkdir -p $build_path/libfreeaptx
+cd $build_path/libfreeaptx
+emcc -c -fPIC ${EMCCFLAGS:--O3} -I$source_path/libfreeaptx $source_path/libfreeaptx/freeaptx.c -o freeaptx.o
+emar rcs libfreeaptx.a freeaptx.o
+
+echo "Building bcg729"
+# bcg729 (Belledonne Communications, GPL-3.0-or-later): fixed-point ITU-T
+# G.729 Annex A coder with Annex B (VAD/DTX/CNG). Its CMake build adds -Werror
+# and generates a config.h that nothing in the decoder needs, so the sources
+# are compiled directly. No threads, no intrinsics, no setjmp.
+mkdir -p $build_path/bcg729
+cd $build_path/bcg729
+rm -f *.o
+for f in $source_path/bcg729/src/*.c; do
+  emcc -c -fPIC ${EMCCFLAGS:--O2} -I$source_path/bcg729/include -I$source_path/bcg729/src "$f" -o "$(basename "${f%.c}").o"
+done
+emar rcs libbcg729.a *.o
 
 echo "Building rockbox libwma"
 # Rockbox's fixed-point WMA v1/v2 decoder (lib/rbcodec/codecs/libwma, from
