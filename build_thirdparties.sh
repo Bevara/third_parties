@@ -824,19 +824,39 @@ em++ -c -std=c++17 -fPIC ${EMCCFLAGS:--O3} -I$source_path/psd_sdk/src/Psd $(ls $
 emar rcs libpsd.a *.o
 
 echo "Building libjpeg-xt"
-cd $source_path/libjpeg-xt
-# Built in the source tree: configure only writes an "automakefile" fragment
-# that the in-tree Makefile includes.
+# Thomas Richter's JPEG and JPEG XT codec (GPL-3.0). The makefile builds where
+# the sources are: they are copied, from the commit, so the submodule stays
+# clean.
 # - ac_cv_func_setjmp/longjmp: configure's link test for them fails under emcc,
 #   but emscripten does implement both, and the library refuses to compile
 #   without them.
 # - SETTINGS=clang: configure stores the full compiler path in SETTINGS and the
 #   makefile then includes Makefile_Settings.$(SETTINGS); only the literal
 #   "clang" and "gcc" variants exist.
+# - its errors are setjmp/longjmp: with SUPPORT_LONGJMP=wasm, what implements
+#   them stays in the module, with the two objects of libruntime.a that no
+#   solver exports (as for mupdf).
+# - it relies on dynamic_cast, whose implementation (__dynamic_cast and the
+#   type_info classes) mm_solver_minimal_1.0.1 does not export: libruntime.a
+#   carries the four objects of libc++abi it takes (std::type_info and
+#   std::exception, which these classes derive from, and __abort_message).
+rm -rf $build_path/libjpeg-xt
+mkdir -p $build_path/libjpeg-xt/src
+git -C $source_path/libjpeg-xt archive HEAD | tar x -C $build_path/libjpeg-xt/src
+cd $build_path/libjpeg-xt/src
+# a damaged residual no longer dereferences a missing row (the library's own
+# tool crashes on such files)
+patch -p1 < $source_path/libjpeg-xt.patch
 ac_cv_func_longjmp=yes ac_cv_func_setjmp=yes emconfigure ./configure
-emmake make "${MAKEFLAGS}" SETTINGS=clang AR=emar libstatic
-mkdir -p $build_path/libjpeg-xt
-cp $source_path/libjpeg-xt/libjpeg.a $build_path/libjpeg-xt
+emmake make "${MAKEFLAGS}" SETTINGS=clang AR=emar \
+    ADDOPTS="$(sed -n 's/^ADDOPTS[[:space:]]*=[[:space:]]*//p' automakefile) -sSUPPORT_LONGJMP=wasm" libstatic
+cp libjpeg.a $build_path/libjpeg-xt/
+cd $build_path/libjpeg-xt
+embuilder build --pic libemcc-legacysjlj
+embuilder build --pic libc++abi-noexcept
+emar x $(em-config CACHE)/sysroot/lib/wasm32-emscripten/pic/libemcc-legacysjlj.a emscripten_setjmp.o __c_longjmp.o
+emar x $(em-config CACHE)/sysroot/lib/wasm32-emscripten/pic/libc++abi-noexcept.a private_typeinfo.o stdlib_typeinfo.o stdlib_exception.o abort_message.o
+emar rcs libruntime.a emscripten_setjmp.o __c_longjmp.o private_typeinfo.o stdlib_typeinfo.o stdlib_exception.o abort_message.o
 
 echo "Building xcftools"
 cd $source_path/xcftools

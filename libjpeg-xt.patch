@@ -1,0 +1,43 @@
+--- a/control/blockbitmaprequester.cpp
++++ b/control/blockbitmaprequester.cpp
+@@ -1055,7 +1055,7 @@
+       if (m_pResidualHelper) {
+         for(i = rr->rr_usFirstComponent; i <= rr->rr_usLastComponent; i++) {
+           class QuantizedRow *rrow = *m_pppRImage[i];
+-          m_pResidualHelper->DequantizeResidual(m_ppCTemp[i],m_ppDTemp[i],rrow->BlockAt(x)->m_Data,i);
++          m_pResidualHelper->DequantizeResidual(m_ppCTemp[i],m_ppDTemp[i],(rrow)?(rrow->BlockAt(x)->m_Data):(NULL),i);
+         }
+       }
+       //
+@@ -1200,7 +1200,7 @@
+               m_ppResidualUpsampler[i]->UpsampleRegion(r,m_ppDTemp[i]);
+             } else {
+               class QuantizedRow *rrow = *m_pppRImage[i];
+-              m_pResidualHelper->DequantizeResidual(NULL,m_ppDTemp[i],rrow->BlockAt(x)->m_Data,i);
++              m_pResidualHelper->DequantizeResidual(NULL,m_ppDTemp[i],(rrow)?(rrow->BlockAt(x)->m_Data):(NULL),i);
+             }
+           }
+         }
+--- a/control/residualblockhelper.cpp
++++ b/control/residualblockhelper.cpp
+@@ -192,13 +192,17 @@
+ {
+   LONG dcshift = (1L << m_pResidualFrame->HiddenPrecisionOf()) >> 1;
+ 
+-  assert(residual);
+   //
+   AllocateBuffers();
+   //
+   // Depending on the transformation type, either
+-  // run the DCT or just dequantize.
+-  if (m_pDCT[i]) {
++  // run the DCT or just dequantize. A damaged stream can leave a
++  // row of the residual without data: it is then taken as zero, as
++  // missing rows of the base image are (the DCT accepts no source).
++  if (residual == NULL && m_pDCT[i] == NULL) {
++    for(int k = 0;k < 64;k++)
++      target[k] = dcshift;
++  } else if (m_pDCT[i]) {
+     m_pDCT[i]->InverseTransformBlock(target,residual,dcshift);
+   } else {
+     UWORD quant     = m_usQuantization[i];
