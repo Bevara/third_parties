@@ -1536,3 +1536,52 @@ emar rcs libruntime.a emscripten_setjmp.o __c_longjmp.o iconv_local.o
 # goes by another namespace, of the same length: std::_BV for std::__2. The
 # sources of the filter follow with their own __config_site (update_libs.sh).
 perl -pi -e 's/St3__2/St3_BV/g' *.a
+
+echo "Building mupdf"
+# MuPDF (Artifex, AGPL-3.0-or-later): XPS, CBZ, EPUB, FictionBook, Mobipocket.
+# Only those readers are built: no PDF, SVG, office or Markdown, no JavaScript.
+#
+# fz_try is setjmp. With SUPPORT_LONGJMP=wasm, what implements it stays in the
+# module, with the two objects of libruntime.a that no solver exports.
+#
+# MuPDF embeds 40 MB of fonts. FONTS keeps the scripts that books are printed in
+# today; the other ones stay in the table without a font, as MuPDF itself does
+# for those it has none for.
+# (mujs is there for its regular expressions, which the text search uses)
+git -C $source_path/mupdf submodule update --init --depth 1 thirdparty/freetype thirdparty/gumbo-parser thirdparty/harfbuzz \
+    thirdparty/jbig2dec thirdparty/lcms2 thirdparty/libjpeg thirdparty/openjpeg thirdparty/zlib thirdparty/brotli thirdparty/mujs
+mkdir -p $build_path/mupdf/table
+cd $build_path/mupdf
+FONTS="NotoSerif-Regular NotoNaskhArabic-Regular NotoSerifArmenian-Regular NotoSerifBengali-Regular \
+       NotoSansCanadianAboriginal-Regular NotoSansCherokee-Regular NotoSerifDevanagari-Regular NotoSerifEthiopic-Regular \
+       NotoSerifGeorgian-Regular NotoSerifGujarati-Regular NotoSerifGurmukhi-Regular NotoSerifHebrew-Regular \
+       NotoSerifKannada-Regular NotoSerifKhmer-Regular NotoSerifLao-Regular NotoSerifMalayalam-Regular \
+       NotoSansMongolian-Regular NotoSerifMyanmar-Regular NotoSansNKo-Regular NotoSerifOriya-Regular \
+       NotoSerifSinhala-Regular NotoSansSyriac-Regular NotoSerifTamil-Regular NotoSerifTelugu-Regular \
+       NotoSansThaana-Regular NotoSerifThai-Regular NotoSerifTibetan-Regular NotoSansTifinagh-Regular NotoSansYi-Regular \
+       NotoSansMath-Regular NotoSansSymbols-Regular NotoSansSymbols2-Regular NotoEmoji-Regular"
+FONT_BIN="$(cd $source_path/mupdf && ls resources/fonts/urw/*.cff resources/fonts/sil/*.cff | tr '\n' ' ') resources/fonts/droid/DroidSansFallback.ttf"
+for f in $FONTS; do FONT_BIN="$FONT_BIN $(cd $source_path/mupdf && ls resources/fonts/noto/$f.?tf)"; done
+MUPDF_FLAGS="-DTOFU_CJK_EXT -DFZ_ENABLE_PDF=0 -DFZ_ENABLE_SVG=0 -DFZ_ENABLE_HTML=1 -DFZ_ENABLE_MD=0 -DFZ_ENABLE_TXT=0 \
+             -DFZ_ENABLE_OFFICE=0 -DFZ_ENABLE_OCR_OUTPUT=0 -DFZ_ENABLE_ODT_OUTPUT=0 -DFZ_ENABLE_DOCX_OUTPUT=0 -DFZ_ENABLE_HYPHEN_ALL=0"
+MUPDF_CC="-fPIC -sSUPPORT_LONGJMP=wasm"
+emmake make -C $source_path/mupdf "${MAKEFLAGS:--j4}" libs OS=wasm build=release OUT=$build_path/mupdf HAVE_OBJCOPY=no HAVE_PTHREAD=no \
+       mujs=no extract=no USE_CMARK_GFM=no FONT_BIN="$FONT_BIN" XCFLAGS="$MUPDF_CC $MUPDF_FLAGS"
+rm -f $source_path/mupdf/generated/resources/hyphen/hyph-std.zip.c
+# the font table, with an empty entry for each script whose font is left out
+awk -v keep=" $FONTS " '
+  /^(FONT|ALIAS)\(noto,|^DEFNOTO\(Noto/ {
+    font = $0; sub(/^[A-Z]+\((noto,[ \t]*)?/, "", font); sub(/_[ot]tf.*/, "", font); gsub(/_/, "-", font)
+    if (!index(keep, " " font " ")) {
+      if (match($0, /UCDN_SCRIPT_[A-Z_]+/) && $0 !~ /FZ_LANG_ur/) print "EMPTY(" substr($0, RSTART, RLENGTH) ")"
+      next
+    }
+  }
+  { print }' $source_path/mupdf/source/fitz/font-table.h > table/font-table.h
+cp $source_path/mupdf/source/fitz/noto.c table/noto.c
+emcc -c $MUPDF_CC ${EMCCFLAGS:--O2} -DNDEBUG $MUPDF_FLAGS -I$source_path/mupdf/include table/noto.c -o source/fitz/noto.o
+emar r libmupdf.a source/fitz/noto.o
+embuilder build --pic libemcc-legacysjlj
+emar x $(em-config CACHE)/sysroot/lib/wasm32-emscripten/pic/libemcc-legacysjlj.a emscripten_setjmp.o __c_longjmp.o
+rm -f libruntime.a
+emar rcs libruntime.a emscripten_setjmp.o __c_longjmp.o
