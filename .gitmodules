@@ -295,3 +295,9 @@
 [submodule "lunasvg"]
 	path = lunasvg
 	url = https://github.com/sammycage/lunasvg.git
+[submodule "edge264"]
+	path = edge264
+	url = https://github.com/tvlabs/edge264.git
+[submodule "openh264"]
+	path = openh264
+	url = https://github.com/cisco/openh264.git

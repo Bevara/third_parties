@@ -1644,3 +1644,33 @@ embuilder build --pic libemcc-legacysjlj
 emar x $(em-config CACHE)/sysroot/lib/wasm32-emscripten/pic/libemcc-legacysjlj.a emscripten_setjmp.o __c_longjmp.o
 rm -f libruntime.a
 emar rcs libruntime.a emscripten_setjmp.o __c_longjmp.o
+
+echo "Building edge264"
+# One translation unit (src/edge264.c includes the others). Built here rather
+# than through its Makefile, which links a standalone wasm module with its own
+# exports. Pinned at the pre-1.0 tag, the last release of the old API: the
+# filter is called with n_threads = 0, the mode the library documents for
+# now, which never starts a thread and decodes in place.
+mkdir -p $build_path/edge264
+cd $build_path/edge264
+emcc -c -std=gnu11 -O3 -flax-vector-conversions -Wno-override-init -msimd128 -fPIC -DNDEBUG \
+     $source_path/edge264/src/edge264.c -o edge264.o
+rm -f libedge264.a
+emar rcs libedge264.a edge264.o
+
+echo "Building openh264"
+# The decoder half only (codec/common and codec/decoder), compiled directly:
+# the upstream Makefile has no emscripten platform, and its assembly is x86,
+# ARM or LoongArch. Its worker threads stay off (DECODER_OPTION_NUM_OF_THREADS
+# defaults to 0), so the thread code is linked but never runs.
+mkdir -p $build_path/openh264
+cd $build_path/openh264
+rm -f *.o libopenh264dec.a
+for f in $source_path/openh264/codec/common/src/*.cpp $source_path/openh264/codec/decoder/core/src/*.cpp \
+         $source_path/openh264/codec/decoder/plus/src/welsDecoderExt.cpp; do
+    em++ -c -O3 -DNDEBUG -fPIC -fno-exceptions -fno-rtti \
+         -I$source_path/openh264/codec/api/wels -I$source_path/openh264/codec/common/inc \
+         -I$source_path/openh264/codec/decoder/core/inc -I$source_path/openh264/codec/decoder/plus/inc \
+         $f -o $(basename $f .cpp).o
+done
+emar rcs libopenh264dec.a *.o
