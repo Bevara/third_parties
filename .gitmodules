@@ -301,3 +301,12 @@
 [submodule "openh264"]
 	path = openh264
 	url = https://github.com/cisco/openh264.git
+[submodule "libarchive"]
+	path = libarchive
+	url = https://github.com/libarchive/libarchive
+[submodule "xz"]
+	path = xz
+	url = https://github.com/tukaani-project/xz
+[submodule "unarr"]
+	path = unarr
+	url = https://github.com/selmf/unarr

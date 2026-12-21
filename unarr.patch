@@ -1,0 +1,14 @@
+diff --git a/rar/uncompress-rar.c b/rar/uncompress-rar.c
+index 70c259c..7ff28bc 100644
+--- a/rar/uncompress-rar.c
++++ b/rar/uncompress-rar.c
+@@ -529,6 +529,9 @@ static bool rar_parse_codes(ar_archive_rar *rar)
+ 
+         if (!br_check(rar, 1))
+             return false;
++        /* the low bits of a distance are repeated within one table only */
++        uncomp_v3->lastlowoffset = 0;
++        uncomp_v3->numlowoffsetrepeats = 0;
+         if (!br_bits(rar, 1))
+             memset(uncomp_v3->lengthtable, 0, sizeof(uncomp_v3->lengthtable));
+         memset(&bitlengths, 0, sizeof(bitlengths));

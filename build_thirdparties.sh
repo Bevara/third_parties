@@ -1674,3 +1674,47 @@ for f in $source_path/openh264/codec/common/src/*.cpp $source_path/openh264/code
          $f -o $(basename $f .cpp).o
 done
 emar rcs libopenh264dec.a *.o
+
+echo "Building xz"
+# liblzma, decoders only, for the 7z archives of libarchive.
+mkdir -p $build_path/xz
+cd $build_path/xz
+emcmake cmake $source_path/xz -DCMAKE_C_FLAGS="-fPIC" -DBUILD_SHARED_LIBS=OFF -DXZ_THREADS=no -DXZ_ENCODERS= \
+    -DXZ_MICROLZMA_ENCODER=OFF -DXZ_MICROLZMA_DECODER=OFF -DXZ_LZIP_DECODER=OFF -DXZ_NLS=OFF -DXZ_DOC=OFF -DXZ_SANDBOX=no \
+    -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF -DXZ_TOOL_LZMAINFO=OFF -DXZ_TOOL_SCRIPTS=OFF $CMAKE_BUILD_TYPE
+emmake make "${MAKEFLAGS}" liblzma
+
+echo "Building libarchive"
+# The comic book archives (RAR5, 7z, and ZIP or TAR files named .cbr). Only the
+# compressions that 7z files use: LZMA, bzip2, deflate; PPMd is its own.
+embuilder build --pic zlib bzip2
+EM_SYSROOT=$(em-config CACHE)/sysroot
+mkdir -p $build_path/libarchive
+cd $build_path/libarchive
+emcmake cmake $source_path/libarchive -DCMAKE_C_FLAGS="-fPIC -DLZMA_API_STATIC" -DBUILD_SHARED_LIBS=OFF -DENABLE_WERROR=OFF \
+    -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF -DENABLE_INSTALL=OFF \
+    -DENABLE_OPENSSL=OFF -DENABLE_MD=OFF -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_ZSTD=OFF -DENABLE_LIBXML2=OFF \
+    -DENABLE_BSDXML=OFF -DENABLE_EXPAT=OFF -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF -DENABLE_XATTR=OFF \
+    -DENABLE_ACL=OFF -DENABLE_ICONV=OFF \
+    -DLIBLZMA_INCLUDE_DIR=$source_path/xz/src/liblzma/api -DLIBLZMA_LIBRARY=$build_path/xz/liblzma.a \
+    -DLIBLZMA_HAS_AUTO_DECODER=1 -DLIBLZMA_HAS_EASY_ENCODER=1 -DLIBLZMA_HAS_LZMA_PRESET=1 \
+    -DZLIB_INCLUDE_DIR=$EM_SYSROOT/include -DZLIB_LIBRARY=$EM_SYSROOT/lib/wasm32-emscripten/pic/libz.a \
+    -DBZIP2_INCLUDE_DIR=$EM_SYSROOT/include -DBZIP2_LIBRARIES=$EM_SYSROOT/lib/wasm32-emscripten/pic/libbz2.a \
+    -DBZIP2_LIBRARY_RELEASE=$EM_SYSROOT/lib/wasm32-emscripten/pic/libbz2.a $CMAKE_BUILD_TYPE
+emmake make "${MAKEFLAGS}" archive_static
+
+echo "Building unarr"
+# The RAR archives up to version 4: libarchive stops at the second file of a
+# solid one, and does not read the compression of RAR 2.x. Only the RAR reader.
+# unarr.patch: the low bits of a distance are not repeated from one table of
+# codes to the next.
+git -C $source_path/unarr apply --check ../unarr.patch 2>/dev/null && git -C $source_path/unarr apply ../unarr.patch
+mkdir -p $build_path/unarr
+cd $build_path/unarr
+sed -e 's/@unarr_VERSION_MAJOR@/1/; s/@unarr_VERSION_MINOR@/2/; s/@unarr_VERSION_PATCH@/1/; s/@unarr_VERSION@/1.2.1/' $source_path/unarr/unarr.h.in > unarr.h
+rm -f *.o libunarr.a
+for f in $source_path/unarr/common/{conv,crc32,stream,unarr}.c $source_path/unarr/rar/*.c $source_path/unarr/lzmasdk/Ppmd7.c $source_path/unarr/lzmasdk/Ppmd7Dec.c \
+         $source_path/unarr/lzmasdk/Ppmd7aDec.c $source_path/unarr/lzmasdk/CpuArch.c; do
+    emcc -c -O3 -fPIC -DNDEBUG -D_FILE_OFFSET_BITS=64 -I. -I$source_path/unarr $f -o $(basename $f .c).o || exit 1
+done
+emar rcs libunarr.a *.o
