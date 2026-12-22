@@ -36,10 +36,10 @@
 	url = https://code.videolan.org/videolan/x264.git
 [submodule "vorbis"]
 	path = vorbis
-	url = https://gitlab.xiph.org/xiph/vorbis.git
+	url = https://github.com/xiph/vorbis.git
 [submodule "ogg"]
 	path = ogg
-	url = https://gitlab.xiph.org/xiph/ogg.git
+	url = https://github.com/xiph/ogg.git
 [submodule "theora"]
 	path = theora
 	url = https://github.com/xiph/theora.git
@@ -180,7 +180,7 @@
 	url = https://github.com/dbry/WavPack.git
 [submodule "speex"]
 	path = speex
-	url = https://gitlab.xiph.org/xiph/speex.git
+	url = https://github.com/xiph/speex.git
 [submodule "opencore-amr"]
 	path = opencore-amr
 	url = https://git.code.sf.net/p/opencore-amr/code
