@@ -1,0 +1,98 @@
+--- a/src/H5.c
++++ b/src/H5.c
+@@ -478,6 +478,11 @@
+             fprintf(stderr, "HDF5: infinite loop closing library\n");
+             fprintf(stderr, "      %s\n", loop);
+         }
++
++        /* Memory lost by an object that could not be decoded is enough to get
++         * here. The context pushed above must not outlive this function, on
++         * whose stack it is: the library may be opened again. */
++        (void)H5CX_term_package();
+     }
+ 
+     /* Free open debugging streams */
+--- a/src/H5Aint.c
++++ b/src/H5Aint.c
+@@ -746,6 +746,11 @@
+         src_type_size = H5T_GET_SIZE(attr->shared->dt);
+         dst_type_size = H5T_GET_SIZE(mem_type);
+ 
++        /* The size of a reference or of a variable-length type is not the one
++         * the file gives, by which the data were read */
++        if (attr->shared->data && nelmts > attr->shared->data_size / src_type_size)
++            HGOTO_ERROR(H5E_ATTR, H5E_BADSIZE, FAIL, "attribute data shorter than its type");
++
+         /* Check if the attribute has any data yet, if not, fill with zeroes */
+         if (attr->obj_opened && !attr->shared->data)
+             memset(buf, 0, (dst_type_size * nelmts));
+--- a/src/H5Dint.c
++++ b/src/H5Dint.c
+@@ -1841,6 +1841,12 @@
+     if (fill_prop->buf != NULL && fill_prop->type == NULL) {
+         H5T_t *tmp_type; /* Temporary pointer to dataset's datatype */
+ 
++        /* The value is read as one of the type of the dataset from here on,
++         * whether it is converted or not */
++        if (fill_prop->size < 0 || (size_t)fill_prop->size < H5T_GET_SIZE(dataset->shared->type))
++            HGOTO_ERROR(H5E_DATASET, H5E_BADVALUE, FAIL,
++                        "fill value size doesn't match dataset's datatype size");
++
+         /* Copy the dataset type into the fill value message */
+         if (NULL == (tmp_type = H5T_copy(dataset->shared->type, H5T_COPY_TRANSIENT)))
+             HGOTO_ERROR(H5E_DATASET, H5E_CANTCOPY, FAIL, "unable to copy dataset datatype for fill value");
+--- a/src/H5HGcache.c
++++ b/src/H5HGcache.c
+@@ -348,6 +348,9 @@
+             if (H5_bcursor_decode_file_hsize(&byte_cursor, f, &tmp_hsize) < 0)
+                 HGOTO_ERROR(H5E_HEAP, H5E_OVERFLOW, NULL, "ran off end of buffer while decoding");
+             heap->obj[idx].size = tmp_hsize;
++            /* Beyond this, aligning the size or adding it to a pointer wraps */
++            if (tmp_hsize > heap->size)
++                HGOTO_ERROR(H5E_HEAP, H5E_BADVALUE, NULL, "object larger than its heap");
+ 
+             /* Object
+              *
+--- a/src/H5HLcache.c
++++ b/src/H5HLcache.c
+@@ -229,6 +229,7 @@
+     H5_bcursor_t     byte_cursor;
+     H5HL_free_t     *fl = NULL, *tail = NULL; /* Heap free block nodes */
+     hsize_t          free_block;              /* Offset of free block */
++    size_t           nblocks   = 0;           /* Free blocks met */
+     herr_t           ret_value = SUCCEED;     /* Return value */
+ 
+     FUNC_ENTER_PACKAGE
+@@ -252,6 +253,10 @@
+             HGOTO_ERROR(H5E_HEAP, H5E_BADRANGE, FAIL, "decoded heap block address overflow");
+ 
+         if ((free_block + (2 * heap->sizeof_size)) > heap->dblk_size)
++            HGOTO_ERROR(H5E_HEAP, H5E_BADRANGE, FAIL, "bad heap free list");
++
++        /* More blocks than the heap has room for: the list loops */
++        if (++nblocks > heap->dblk_size / (2 * heap->sizeof_size))
+             HGOTO_ERROR(H5E_HEAP, H5E_BADRANGE, FAIL, "bad heap free list");
+ 
+         /* Allocate & initialize free list node */
+--- a/src/H5T.c
++++ b/src/H5T.c
+@@ -1503,6 +1503,10 @@
+      * when two or more types are the same size.
+      */
+ 
++    /* A build that only reads does without them: 800 kB of code, one function
++     * for each pair of types, for what the general conversions registered above
++     * do too, and the filter converts numbers itself. */
++#ifndef H5_NO_HARD_CONVERSIONS
+     /* floating point */
+     status |=
+         H5T__register_int(H5T_PERS_HARD, "flt_dbl", native_float, native_double, H5T__conv_float_double);
+@@ -2161,6 +2165,8 @@
+                                 native_double_complex, H5T__conv_lcomplex_dcomplex);
+ #endif
+ 
++#endif /* H5_NO_HARD_CONVERSIONS */
++
+     /*
+      * The special no-op conversion is the fastest, so we list it last. The
+      * data types we use are not important as long as the source and

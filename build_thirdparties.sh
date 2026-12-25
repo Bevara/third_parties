@@ -1722,3 +1722,51 @@ for f in $source_path/unarr/common/{conv,crc32,stream,unarr}.c $source_path/unar
     emcc -c -O3 -fPIC -DNDEBUG -D_FILE_OFFSET_BITS=64 -I. -I$source_path/unarr $f -o $(basename $f .c).o || exit 1
 done
 emar rcs libunarr.a *.o
+
+echo "Building libaec"
+# The szip compression of HDF5, read by its decoder. Two sources of the library
+# and its szip interface; the encoder comes along because the interface names it.
+cd $source_path
+wget -nc https://github.com/MathisRosenhauer/libaec/releases/download/v1.1.6/libaec-1.1.6.tar.gz
+tar -xf libaec-1.1.6.tar.gz
+mkdir -p $build_path/libaec
+cd $build_path/libaec
+echo '/* nothing to declare for wasm32: little-endian, no bsr64, no snprintf check */' > config.h
+rm -f *.o libaec.a
+for f in decode encode encode_accessors vector sz_compat; do
+    emcc -c -O3 -fPIC -fvisibility=hidden -DNDEBUG -ffile-prefix-map=$source_path/= -I. -I$source_path/libaec-1.1.6/include $source_path/libaec-1.1.6/src/$f.c -o $f.o || exit 1
+done
+emar rcs libaec.a *.o
+
+echo "Building hdf5"
+# The library alone, for reading: no high-level interface, no tools, no threads.
+# - deflate through emscripten's zlib; szip through libaec, built above, which
+#   the definitions and the include path below are enough to turn on;
+# - every allocation goes through h5_malloc, h5_calloc and h5_realloc, which the
+#   scigrid filter defines: the sizes come from the file, and a damaged file
+#   asks for gigabytes;
+# - hdf5.patch leaves out, with H5_NO_HARD_CONVERSIONS, the conversions between
+#   numbers that have a general form besides: a quarter of the module. It
+#   also mends five faults found with damaged files: a fill value or an
+#   attribute shorter than its type, an object larger than its heap, a list of
+#   free blocks that loops, and a library that cannot close itself after losing
+#   some memory, and was unusable when opened again;
+# - the prefix and the prefix map keep the paths of the build machine out of
+#   the module (HDF5 names its source files in its error records).
+cd $source_path
+wget -nc https://github.com/HDFGroup/hdf5/releases/download/2.3.1/hdf5-2.3.1.tar.gz
+tar -xf hdf5-2.3.1.tar.gz
+patch -p1 -d $source_path/hdf5-2.3.1 < $source_path/hdf5.patch
+embuilder build --pic zlib
+EM_SYSROOT=$(em-config CACHE)/sysroot
+mkdir -p $build_path/hdf5
+cd $build_path/hdf5
+emcmake cmake $source_path/hdf5-2.3.1 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-Oz -DNDEBUG" -DCMAKE_INSTALL_PREFIX=/usr/local \
+    -DCMAKE_C_FLAGS="-fPIC -fvisibility=hidden -DH5_NO_HARD_CONVERSIONS -DH5_HAVE_FILTER_SZIP=1 -DH5_HAVE_SZLIB_H=1 -I$source_path/libaec-1.1.6/include -Dmalloc=h5_malloc -Dcalloc=h5_calloc -Drealloc=h5_realloc -ffile-prefix-map=$source_path/hdf5-2.3.1/=" \
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DHDF5_BUILD_HL_LIB=OFF -DHDF5_BUILD_TOOLS=OFF -DHDF5_BUILD_EXAMPLES=OFF \
+    -DHDF5_ENABLE_THREADS=OFF -DHDF5_ENABLE_PLUGIN_SUPPORT=OFF -DHDF5_ENABLE_SZIP_SUPPORT=OFF -DHDF5_USE_FILE_LOCKING=OFF \
+    -DHDF5_ENABLE_NONSTANDARD_FEATURE_FLOAT16=OFF -DHDF5_NO_PACKAGES=ON \
+    -DHDF5_ENABLE_ZLIB_SUPPORT=ON -DZLIB_INCLUDE_DIR=$EM_SYSROOT/include -DZLIB_LIBRARY=$EM_SYSROOT/lib/wasm32-emscripten/pic/libz.a
+# the summary of the configuration, with its paths, would be in the module
+echo 'const char H5build_settings[] = "";' > src/H5build_settings.c
+emmake make "${MAKEFLAGS}" hdf5-static
