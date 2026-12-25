@@ -310,3 +310,9 @@
 [submodule "unarr"]
 	path = unarr
 	url = https://github.com/selmf/unarr
+[submodule "cgltf"]
+	path = cgltf
+	url = https://github.com/jkuhlmann/cgltf.git
+[submodule "stb"]
+	path = stb
+	url = https://github.com/nothings/stb.git
