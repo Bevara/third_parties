@@ -1,0 +1,579 @@
+diff --git a/bevara/CMakeLists.txt b/bevara/CMakeLists.txt
+new file mode 100644
+index 0000000..856045a
+--- /dev/null
++++ b/bevara/CMakeLists.txt
+@@ -0,0 +1,18 @@
++# libiamf and the renderer it needs (oar), in one static library, without the
++# binaural renderer: its filters weigh tens of megabytes. The codec libraries
++# are given by the caller.
++cmake_minimum_required(VERSION 3.15)
++project(iamf_all C)
++set(CMAKE_C_STANDARD 11)
++set(CMAKE_POSITION_INDEPENDENT_CODE ON)
++file(GLOB_RECURSE IAMF ${IAMF_SOURCE}/code/src/iamf_dec/*.c)
++list(FILTER IAMF EXCLUDE REGEX "vlogging|/debug/")
++file(GLOB_RECURSE OAR ${OAR_SOURCE}/src/*.c)
++list(FILTER OAR EXCLUDE REGEX "/renderer/obr/|wavwriter|/clog.c")
++add_library(iamf STATIC ${IAMF} ${OAR})
++target_compile_definitions(iamf PRIVATE CONFIG_OPUS_CODEC CONFIG_AAC_CODEC CONFIG_FLAC_CODEC NDEBUG)
++set(I ${IAMF_SOURCE}/code)
++target_include_directories(iamf PRIVATE ${I}/include ${I}/src/iamf_dec ${I}/src/iamf_dec/codec ${I}/src/iamf_dec/codec/opus
++	${I}/src/iamf_dec/codec/aac ${I}/src/iamf_dec/codec/flac ${I}/src/iamf_dec/common ${I}/src/iamf_dec/obu ${I}/dep_external/include
++	${OAR_SOURCE}/include ${OAR_SOURCE}/src ${OAR_SOURCE}/src/common ${OAR_SOURCE}/src/utility ${OAR_SOURCE}/src/limiter ${OAR_SOURCE}/src/renderer
++	${OAR_SOURCE}/src/renderer/ear ${OAR_SOURCE}/src/renderer/olr ${OAR_SOURCE}/src/renderer/olr/object_audio_renderer ${CODEC_INCLUDES})
+diff --git a/code/src/iamf_dec/codec/aac/aac_multistream_decoder.c b/code/src/iamf_dec/codec/aac/aac_multistream_decoder.c
+index 53ac29c..a368399 100755
+--- a/code/src/iamf_dec/codec/aac/aac_multistream_decoder.c
++++ b/code/src/iamf_dec/codec/aac/aac_multistream_decoder.c
+@@ -73,9 +73,11 @@ static int aac_config_set_channels(uint8_t *conf, uint32_t size, int channels) {
+   // audioObjectType = 2 (5bits)
+   // samplingFrequencyIndex (4 or 28 bits)
+   // channelConfiguration (4 bits)
++  if (size < 2) return IAMF_ERR_BAD_ARG;
+   byte = conf[nbytes] & 0x7;
+   byte = byte << 1 | conf[++nbytes] >> 7;
+   if (byte == 0xf) nbytes += 3;
++  if (nbytes >= size) return IAMF_ERR_BAD_ARG;
+   byte = ~(0xf << 3) & conf[nbytes];
+   byte = (channels & 0xf) << 3 | byte;
+   debug("%d byte 1 bit: 0x%x->0x%x", nbytes, conf[nbytes], byte);
+@@ -124,6 +126,12 @@ static int aac_multistream_decode_native(
+         warn("frame size %d , is larger than %u", fs, def_max_aac_frame_size);
+         fs = def_max_aac_frame_size;
+       }
++      if (fs > frame_size ||
++          info->numChannels != (i < st->coupled_streams ? 2 : 1)) {
++        error("stream %d : unexpected frame, %d samples, %d channels", i, fs,
++              info->numChannels);
++        return IAMF_ERR_INTERNAL;
++      }
+ 
+       trace("aac decoder %d:", i);
+       trace(" > sampleRate : %d.", info->sampleRate);
+diff --git a/code/src/iamf_dec/codec/aac/iamf_aac_decoder.c b/code/src/iamf_dec/codec/aac/iamf_aac_decoder.c
+index 77a9355..655384a 100755
+--- a/code/src/iamf_dec/codec/aac/iamf_aac_decoder.c
++++ b/code/src/iamf_dec/codec/aac/iamf_aac_decoder.c
+@@ -80,6 +80,7 @@ static int iamf_aac_init(iamf_codec_context_t *ths) {
+   if (ior_8(r) != 0x05) return IAMF_ERR_BAD_ARG;
+ 
+   ths->clen = ior_expandable(r);
++  if (ths->clen > ioc_remain(r)) ths->clen = ioc_remain(r);
+   ths->cspec = config + ioc_tell(r);
+   debug("aac codec spec info size %d", ths->clen);
+ 
+diff --git a/code/src/iamf_dec/codec/flac/flac_multistream_decoder.c b/code/src/iamf_dec/codec/flac/flac_multistream_decoder.c
+index 4bb87d2..d563a89 100755
+--- a/code/src/iamf_dec/codec/flac/flac_multistream_decoder.c
++++ b/code/src/iamf_dec/codec/flac/flac_multistream_decoder.c
+@@ -64,9 +64,11 @@ static FLAC__StreamDecoderReadStatus flac_stream_read(
+   flac_decoder_handle_t *handle = (flac_decoder_handle_t *)client_data;
+   if (handle->packet) {
+     trace("read stream %d data", handle->packet_size);
+-    memcpy(buffer, handle->packet, handle->packet_size);
+-    *bytes = handle->packet_size;
+-    handle->packet = 0;
++    if (*bytes > handle->packet_size) *bytes = handle->packet_size;
++    memcpy(buffer, handle->packet, *bytes);
++    handle->packet += *bytes;
++    handle->packet_size -= *bytes;
++    if (!handle->packet_size) handle->packet = 0;
+     return FLAC__STREAM_DECODER_READ_STATUS_CONTINUE;
+   } else {
+     error("The data is incomplete.");
+@@ -82,6 +84,11 @@ static FLAC__StreamDecoderWriteStatus flac_stream_write(
+   char *out = (char *)handle->buffer;
+   int fss = 0;
+ 
++  if (frame->header.channels != handle->stream_info.channels ||
++      handle->stream_info.channels > 2 ||
++      frame->header.blocksize > def_max_flac_frame_size)
++    return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
++
+   handle->fs = frame->header.blocksize;
+   fss = handle->fs * sizeof(FLAC__int32);
+ 
+@@ -171,6 +178,14 @@ static int flac_multistream_decode_native(flac_ms_decoder_t *st,
+       return IAMF_ERR_INTERNAL;
+     }
+ 
++    if (handle->fs > frame_size ||
++        (i && handle->fs != st->handles[i - 1].fs) ||
++        handle->stream_info.channels != (i < st->coupled_streams ? 2 : 1)) {
++      error("stream %d: unexpected frame, %u samples, %u channels", i,
++            handle->fs, handle->stream_info.channels);
++      return IAMF_ERR_INTERNAL;
++    }
++
+     if (handle->fs != frame_size)
+       warn("Different frame size %d vs %d", frame_size, handle->fs);
+ 
+diff --git a/code/src/iamf_dec/codec/opus/opus_multistream2_decoder.c b/code/src/iamf_dec/codec/opus/opus_multistream2_decoder.c
+index 136425d..5a8140f 100755
+--- a/code/src/iamf_dec/codec/opus/opus_multistream2_decoder.c
++++ b/code/src/iamf_dec/codec/opus/opus_multistream2_decoder.c
+@@ -120,6 +120,8 @@ static int opus_multistream2_decoder_decode_native(
+   if (frame_size <= 0) {
+     return IAMF_ERR_BAD_ARG;
+   }
++  if (frame_size > def_max_opus_frame_size)
++    frame_size = def_max_opus_frame_size;
+ 
+   ptr = (char *)st + align(sizeof(Opus_Ms2_Decoder_t));
+   coupled_size = opus_decoder_get_size(2);
+diff --git a/code/src/iamf_dec/codec/pcm/iamf_pcm_decoder.c b/code/src/iamf_dec/codec/pcm/iamf_pcm_decoder.c
+index 321b4a9..ce3be5e 100755
+--- a/code/src/iamf_dec/codec/pcm/iamf_pcm_decoder.c
++++ b/code/src/iamf_dec/codec/pcm/iamf_pcm_decoder.c
+@@ -87,12 +87,17 @@ static int iamf_pcm_init(iamf_codec_context_t *ths) {
+   }
+ 
+   ths->flags = config[0];
++  if (!config || ths->clen < 6) return IAMF_ERR_BAD_ARG;
+   ths->sample_size = config[1];
+   ths->sample_rate = readu32be(config, 2);
+ 
+   debug("sample format flags 0x%x, size %u, rate %u", ths->flags,
+         ths->sample_size, ths->sample_rate);
+ 
++  if (ths->sample_size != 16 && ths->sample_size != 24 &&
++      ths->sample_size != 32)
++    return IAMF_ERR_BAD_ARG;
++
+   ctx->func = reads16le;
+   ctx->scale_i2f = 1 << 15;
+   if (ths->sample_size == 16) {
+@@ -149,7 +154,7 @@ static int iamf_pcm_decode(iamf_codec_context_t *ths, uint8_t *buf[],
+       }
+   }
+ 
+-  if (samples < 0) return IAMF_ERR_INTERNAL;
++  if (samples < 0 || samples > frame_size) return IAMF_ERR_INTERNAL;
+ 
+   debug("cs %d, s %d, frame size %d, samples %d", ths->coupled_streams,
+         ths->streams, frame_size, samples);
+diff --git a/code/src/iamf_dec/common/iorw.c b/code/src/iamf_dec/common/iorw.c
+index 6a5a2dd..2a296cf 100755
+--- a/code/src/iamf_dec/common/iorw.c
++++ b/code/src/iamf_dec/common/iorw.c
+@@ -34,7 +34,7 @@ uint32_t ioc_tell(io_context_t* ctx) { return ctx->idx; }
+ uint32_t ioc_remain(io_context_t* ctx) { return ctx->size - ctx->idx; }
+ 
+ static inline int ioc_precheck(io_context_t* ctx, uint32_t n) {
+-  return ctx->idx + n <= ctx->size;
++  return n <= ctx->size - ctx->idx;
+ }
+ 
+ uint32_t iow_8(io_context_t* ctx, uint32_t value) {
+@@ -89,6 +89,12 @@ uint32_t ior_leb128_u32(io_context_t* ctx) {
+   return val;
+ }
+ 
++uint32_t ior_count(io_context_t* ctx) {
++  uint32_t val = ior_leb128_u32(ctx);
++  uint32_t remain = ioc_remain(ctx);
++  return val < remain ? val : remain;
++}
++
+ uint32_t ior_expandable(io_context_t* ctx) {
+   uint32_t val = 0;
+   uint8_t byte;
+@@ -108,11 +114,11 @@ uint32_t ior_skip(io_context_t* ctx, uint32_t n) {
+ }
+ 
+ uint32_t ior_string(io_context_t* ctx, char* str, uint32_t n) {
+-  size_t slen = strlen((char*)&ctx->buffer[ctx->idx]);
+-  uint32_t len = n;
+-  if (!ioc_precheck(ctx, len)) len = ctx->size - ctx->idx - 1;
+-  if (slen < len) len = slen;
+-  if (len == n) --len;
++  uint32_t remain = ctx->size - ctx->idx;
++  uint32_t slen = 0;
++  uint32_t len;
++  while (slen < remain && ctx->buffer[ctx->idx + slen]) ++slen;
++  len = slen < n ? slen : n - 1;
+   memcpy(str, &ctx->buffer[ctx->idx], len);
+   str[len] = '\0';
+   if (!ioc_precheck(ctx, slen + 1))
+diff --git a/code/src/iamf_dec/common/iorw.h b/code/src/iamf_dec/common/iorw.h
+index 33eb109..7e6eb9d 100755
+--- a/code/src/iamf_dec/common/iorw.h
++++ b/code/src/iamf_dec/common/iorw.h
+@@ -48,6 +48,8 @@ uint32_t ior_b24(io_context_t* ctx);
+ uint32_t ior_b32(io_context_t* ctx);
+ uint64_t ior_leb128(io_context_t* ctx);
+ uint32_t ior_leb128_u32(io_context_t* ctx);
++// Number of items that follow, each of at least one byte.
++uint32_t ior_count(io_context_t* ctx);
+ uint32_t ior_expandable(io_context_t* ctx);
+ uint32_t ior_skip(io_context_t* ctx, uint32_t n);
+ uint32_t ior_string(io_context_t* ctx, char* str, uint32_t n);
+diff --git a/code/src/iamf_dec/iamf_core_decoder.c b/code/src/iamf_dec/iamf_core_decoder.c
+index 9f3b5c7..7fcf1df 100755
+--- a/code/src/iamf_dec/iamf_core_decoder.c
++++ b/code/src/iamf_dec/iamf_core_decoder.c
+@@ -94,7 +94,7 @@ static int iamf_core_decoder_convert_mono(iamf_core_decoder_t *ths, float *out,
+ 
+   memset(out, 0, sizeof(float) * frame_size * ths->ctx->channels);
+   for (int i = 0; i < ths->ctx->channels; ++i) {
+-    if (map[i] != 255)
++    if (map[i] < ths->ctx->streams + ths->ctx->coupled_streams)
+       memcpy(&out[frame_size * i], &in[frame_size * map[i]],
+              frame_size * sizeof(float));
+     else
+@@ -269,7 +269,9 @@ int iamf_core_decoder_decode(iamf_core_decoder_t *ths, uint8_t *buffer[],
+   if (!ths->buffer) {
+     float *block = 0;
+ 
+-    block = def_mallocz(float, (ctx->channels * frame_size));
++    uint32_t channels = ctx->streams + ctx->coupled_streams;
++    if (channels < ctx->channels) channels = ctx->channels;
++    block = def_mallocz(float, (channels * frame_size));
+     if (!block) return IAMF_ERR_ALLOC_FAIL;
+     ths->buffer = block;
+   }
+@@ -283,6 +285,13 @@ int iamf_core_decoder_decode(iamf_core_decoder_t *ths, uint8_t *buffer[],
+   return ret;
+ }
+ 
++uint32_t iamf_core_decoder_get_output_channels(iamf_core_decoder_t *ths) {
++  if (!ths || !ths->ctx) return 0;
++  return ths->ambisonics == ck_stream_mode_ambisonics_none
++             ? ths->ctx->streams + ths->ctx->coupled_streams
++             : ths->ctx->channels;
++}
++
+ uint32_t iamf_core_decoder_get_delay(iamf_core_decoder_t *ths) {
+   if (ths) {
+     if (ths->cdec && ths->cdec->info) (ths->cdec->info)(ths->ctx);
+diff --git a/code/src/iamf_dec/iamf_core_decoder.h b/code/src/iamf_dec/iamf_core_decoder.h
+index bbc0124..5849d04 100755
+--- a/code/src/iamf_dec/iamf_core_decoder.h
++++ b/code/src/iamf_dec/iamf_core_decoder.h
+@@ -93,6 +93,8 @@ int iamf_core_decoder_decode(iamf_core_decoder_t *ths, uint8_t *buffers[],
+  * @brief     Get the delay of iamf decoding.
+  * @return    return the decoder delay.
+  */
++// Number of channels that iamf_core_decoder_decode() writes.
++uint32_t iamf_core_decoder_get_output_channels(iamf_core_decoder_t *ths);
+ uint32_t iamf_core_decoder_get_delay(iamf_core_decoder_t *ths);
+ 
+ #endif /* __IAMF_CORE_DECODER_H__ */
+diff --git a/code/src/iamf_dec/iamf_element_reconstructor.c b/code/src/iamf_dec/iamf_element_reconstructor.c
+index c801569..6b7e532 100755
+--- a/code/src/iamf_dec/iamf_element_reconstructor.c
++++ b/code/src/iamf_dec/iamf_element_reconstructor.c
+@@ -149,6 +149,10 @@ static int _core_decoder_decode(iamf_core_decoder_t* dec,
+   uint32_t sizes[def_max_audio_streams] = {0};
+ 
+   if (!dec || !ablock) return IAMF_ERR_BAD_ARG;
++  if (iamf_core_decoder_get_output_channels(dec) > ablock->num_channels) {
++    error("The streams carry more channels than the layout.");
++    return IAMF_ERR_BAD_ARG;
++  }
+ 
+   if (!flush) {
+     for (int i = 0; i < num_obus; ++i) {
+@@ -806,6 +810,12 @@ static channel_based_reconstructor_t* _channel_based_reconstructor_new(
+         ctx->substream_count + ctx->coupled_substream_count;
+ 
+     stream_start_index += ctx->substream_count;
++    if (stream_start_index > cbr->base.num_audio_streams) {
++      error("Element %u: its layers have more streams than the element.",
++            aeo->audio_element_id);
++      _channel_based_reconstructor_delete(cbr);
++      return 0;
++    }
+ 
+     cbr->core_decoders[i] = _core_decoder_open(
+         ck_stream_mode_ambisonics_none,
+diff --git a/code/src/iamf_dec/iamf_presentation.c b/code/src/iamf_dec/iamf_presentation.c
+index df5c1ee..0a2df0d 100755
+--- a/code/src/iamf_dec/iamf_presentation.c
++++ b/code/src/iamf_dec/iamf_presentation.c
+@@ -812,7 +812,7 @@ static int iamf_presentation_priv_update_element_mix_gain(
+         iamf_database_get_parameter_rate(self->database, element->mix_gain_id);
+ 
+     for (int i = 0; i < n; i++) {
+-      uint32_t approximate_durations = durations + 0.5f;
++      uint32_t approximate_durations = iamf_float_to_u32(durations + 0.5f);
+       float duration = iamf_fraction_transform_float(
+           def_fraction_instance(subblocks[i]->subblock_duration, rate),
+           element->sampling_rate);
+@@ -823,7 +823,7 @@ static int iamf_presentation_priv_update_element_mix_gain(
+           def_mix_gain_parameter_subblock_ptr(subblocks[i]);
+       iamf_renderer_update_element_animated_gain(
+           &self->renderer, element->element_id, element->mix_gain_id,
+-          subblock->gain_db, duration);
++          subblock->gain_db, iamf_float_to_u32(duration));
+ 
+       durations += duration;
+     }
+@@ -928,7 +928,7 @@ static int iamf_presentation_priv_update_element_positions(
+       for (int j = 0; j < n; j++) {
+         polars_parameter_subblock_t* polars_subblock =
+             def_polars_parameter_subblock_ptr(subblock[j]);
+-        uint32_t approximate_durations = durations + 0.5f;
++        uint32_t approximate_durations = iamf_float_to_u32(durations + 0.5f);
+         float duration = iamf_fraction_transform_float(
+             def_fraction_instance(polars_subblock->base.subblock_duration,
+                                   rate),
+@@ -938,7 +938,7 @@ static int iamf_presentation_priv_update_element_positions(
+ 
+         iamf_renderer_update_element_animated_polar_positions(
+             &self->renderer, element->element_id, position_param_id,
+-            polars_subblock->polars, polars_subblock->num_polars, duration);
++            polars_subblock->polars, polars_subblock->num_polars, iamf_float_to_u32(duration));
+ 
+         durations += duration;
+       }
+@@ -1011,7 +1011,7 @@ static int iamf_presentation_priv_update_element_positions(
+       for (int j = 0; j < n; j++) {
+         cartesians_parameter_subblock_t* cartesians_subblock =
+             def_cartesians_parameter_subblock_ptr(subblock[j]);
+-        uint32_t approximate_durations = durations + 0.5f;
++        uint32_t approximate_durations = iamf_float_to_u32(durations + 0.5f);
+         float duration = iamf_fraction_transform_float(
+             def_fraction_instance(cartesians_subblock->base.subblock_duration,
+                                   rate),
+@@ -1022,7 +1022,7 @@ static int iamf_presentation_priv_update_element_positions(
+         iamf_renderer_update_element_animated_cartesian_positions(
+             &self->renderer, element->element_id,
+             cartesians_subblock->cartesians,
+-            cartesians_subblock->num_cartesians, duration);
++            cartesians_subblock->num_cartesians, iamf_float_to_u32(duration));
+ 
+         durations += duration;
+       }
+@@ -1096,7 +1096,7 @@ static int iamf_presentation_priv_update_output_mix_gain(
+       for (int i = 0; i < n; i++) {
+         if (!subblocks[i]) continue;
+ 
+-        uint32_t approximate_durations = durations + 0.5f;
++        uint32_t approximate_durations = iamf_float_to_u32(durations + 0.5f);
+         float duration = iamf_fraction_transform_float(
+             def_fraction_instance(subblocks[i]->subblock_duration, rate),
+             num_samples_frac.denominator);
+@@ -1106,7 +1106,7 @@ static int iamf_presentation_priv_update_output_mix_gain(
+         mix_gain_parameter_subblock_t* mix_gain_subblock =
+             def_mix_gain_parameter_subblock_ptr(subblocks[i]);
+         iamf_renderer_update_animated_gain(
+-            &self->renderer, pid, g, mix_gain_subblock->gain_db, duration);
++            &self->renderer, pid, g, mix_gain_subblock->gain_db, iamf_float_to_u32(duration));
+         durations += duration;
+       }
+     } else if (n < 0) {
+diff --git a/code/src/iamf_dec/iamf_utils.c b/code/src/iamf_dec/iamf_utils.c
+index f1f1a45..26a0345 100755
+--- a/code/src/iamf_dec/iamf_utils.c
++++ b/code/src/iamf_dec/iamf_utils.c
+@@ -107,6 +107,11 @@ uint32_t iamf_fraction_transform(fraction_t f, uint32_t dem) {
+   return (uint32_t)num;
+ }
+ 
++uint32_t iamf_float_to_u32(float v) {
++  if (!(v > 0.0f)) return 0;
++  return v < 4294967040.0f ? (uint32_t)v : 4294967040u;
++}
++
+ float iamf_fraction_transform_float(fraction_t f, uint32_t dem) {
+   if (!dem || !f.denominator) return 0.0f;
+   if (f.denominator == dem) return (float)f.numerator;
+diff --git a/code/src/iamf_dec/iamf_utils.h b/code/src/iamf_dec/iamf_utils.h
+index 2545b62..1973c70 100755
+--- a/code/src/iamf_dec/iamf_utils.h
++++ b/code/src/iamf_dec/iamf_utils.h
+@@ -54,6 +54,8 @@ int iamf_sound_system_check(iamf_sound_system_t ss);
+ 
+ // int iamf_layout_is_equal(iamf_layout_t a, iamf_layout_t b);
+ uint32_t iamf_fraction_transform(fraction_t f, uint32_t dem);
++// Also defined for a value that is negative, too large or not a number.
++uint32_t iamf_float_to_u32(float v);
+ float iamf_fraction_transform_float(fraction_t f, uint32_t dem);
+ 
+ int16_t iamf_u32_to_i16(uint32_t v, uint32_t bits);
+diff --git a/code/src/iamf_dec/obu/audio_element_obu.c b/code/src/iamf_dec/obu/audio_element_obu.c
+index 2e9512d..bc07618 100755
+--- a/code/src/iamf_dec/obu/audio_element_obu.c
++++ b/code/src/iamf_dec/obu/audio_element_obu.c
+@@ -147,7 +147,7 @@ int _obu_ae_common_init(iamf_audio_element_obu_t *obu, uint32_t id,
+   obu->audio_element_type = type;
+   obu->codec_config_id = ior_leb128_u32(r);
+ 
+-  val = ior_leb128_u32(r);  // num_substreams
++  val = ior_count(r);  // num_substreams
+   info(
+       "Audio element id(%u), audio element type(%s<%d>), "
+       "codec config id(%u), sub-streams count(%u)",
+@@ -155,6 +155,10 @@ int _obu_ae_common_init(iamf_audio_element_obu_t *obu, uint32_t id,
+       iamf_audio_element_type_string(obu->audio_element_type),
+       obu->audio_element_type, obu->codec_config_id, val);
+ 
++  if (val > def_max_audio_streams) {
++    error("Audio Element OBU: too many substreams, %u", val);
++    return IAMF_ERR_BAD_ARG;
++  }
+   obu->audio_substream_ids = array_new(val);
+   if (!obu->audio_substream_ids) {
+     def_err_msg_enomem("substream ids", def_cco_str);
+@@ -168,7 +172,7 @@ int _obu_ae_common_init(iamf_audio_element_obu_t *obu, uint32_t id,
+     info("\t%u", v->u32);
+   }
+ 
+-  val = ior_leb128_u32(r);  // num_parameters
++  val = ior_count(r);  // num_parameters
+   info("Element parameters count %u", val);
+   if (val) {
+     obu->parameters = array_new(val);
+@@ -330,7 +334,7 @@ static int _obu_ae_scene_based_init(scene_based_audio_element_obu_t *sae,
+     sae->output_channel_count = ior_8(r);
+     sae->substream_count = ior_8(r);
+     sae->mapping_size = sae->output_channel_count;
+-    sae->channel_mapping = def_malloc(uint8_t, sae->mapping_size);
++    sae->channel_mapping = def_mallocz(uint8_t, sae->mapping_size);
+     if (!sae->channel_mapping) {
+       def_err_msg_enomem("mono mapping", def_cco_str);
+       return IAMF_ERR_ALLOC_FAIL;
+@@ -352,7 +356,7 @@ static int _obu_ae_scene_based_init(scene_based_audio_element_obu_t *sae,
+     sae->mapping_size = (sae->substream_count + sae->coupled_substream_count) *
+                         sae->output_channel_count;
+     sae->mapping_size *= sizeof(int16_t);
+-    sae->demixing_matrix = def_malloc(uint8_t, sae->mapping_size);
++    sae->demixing_matrix = def_mallocz(uint8_t, sae->mapping_size);
+     if (!sae->demixing_matrix) {
+       def_err_msg_enomem("projection mapping", def_cco_str);
+       return IAMF_ERR_ALLOC_FAIL;
+diff --git a/code/src/iamf_dec/obu/codec_config_obu.c b/code/src/iamf_dec/obu/codec_config_obu.c
+index 344addb..0b813da 100755
+--- a/code/src/iamf_dec/obu/codec_config_obu.c
++++ b/code/src/iamf_dec/obu/codec_config_obu.c
+@@ -111,6 +111,9 @@ static int _obu_cc_codec_id_check(uint32_t codec_id) {
+ }
+ 
+ #define def_opus_version_max 15
++#define def_max_samples_per_frame 192000
++#define def_min_sample_rate 7350
++#define def_max_sample_rate 384000
+ static int _obu_cc_decoder_config_check(uint32_t codec, buffer_wrap_t *buffer) {
+   if (iamf_codec_type_get(codec) == ck_iamf_codec_type_opus) {
+     if (buffer && buffer->data && buffer->data[0] > def_opus_version_max) {
+@@ -137,6 +140,12 @@ int _obu_cc_check(iamf_codec_config_obu_t *obu) {
+     return def_error;
+   }
+ 
++  if (obu->num_samples_per_frame > def_max_samples_per_frame) {
++    error("Codec config id(%u), %u samples per frame is too many.",
++          obu->codec_config_id, obu->num_samples_per_frame);
++    return def_error;
++  }
++
+   if (_obu_cc_decoder_config_check(obu->codec_id, obu->decoder_config) !=
+       def_pass) {
+     warn("Codec config id(%u), codec(%.4s),  decoder config is invalid, ",
+@@ -144,6 +153,15 @@ int _obu_cc_check(iamf_codec_config_obu_t *obu) {
+     return def_error;
+   }
+ 
++  audio_codec_parameter_t param = {0};
++  if (iamf_codec_config_obu_get_parameter(obu, &param) != IAMF_OK ||
++      param.sample_rate < def_min_sample_rate ||
++      param.sample_rate > def_max_sample_rate) {
++    error("Codec config id(%u), invalid sampling rate %u.",
++          obu->codec_config_id, param.sample_rate);
++    return def_error;
++  }
++
+   return def_pass;
+ }
+ 
+diff --git a/code/src/iamf_dec/obu/mix_presentation_obu.c b/code/src/iamf_dec/obu/mix_presentation_obu.c
+index 4a2c741..eca2a67 100755
+--- a/code/src/iamf_dec/obu/mix_presentation_obu.c
++++ b/code/src/iamf_dec/obu/mix_presentation_obu.c
+@@ -61,7 +61,7 @@ iamf_mix_presentation_obu_t *iamf_mix_presentation_obu_new(
+   obu->obu.obu_type = ck_iamf_obu_mix_presentation;
+ 
+   obu->mix_presentation_id = ior_leb128_u32(r);
+-  count_label = ior_leb128_u32(r);  // count_label
++  count_label = ior_count(r);  // count_label
+ 
+   if (count_label > 0) {
+     obu->annotations_languages = array_new(count_label);
+@@ -94,7 +94,7 @@ iamf_mix_presentation_obu_t *iamf_mix_presentation_obu_new(
+     }
+   }
+ 
+-  val = ior_leb128_u32(r);  // num_sub_mixes
++  val = ior_count(r);  // num_sub_mixes
+   obu->sub_mixes = array_new(val);
+ 
+   if (!obu->sub_mixes) {
+@@ -314,7 +314,7 @@ static int _obu_mp_rendering_config_init(obu_rendering_config_t *config,
+ 
+   if (config->rendering_config_extension_size > 0) {
+     uint32_t pos = ioc_tell(ior);
+-    uint32_t num_parameters = ior_leb128_u32(r);
++    uint32_t num_parameters = ior_count(r);
+     if (num_parameters > 0) {
+       config->parameters = array_new(num_parameters);
+       info("Rendering config parameters(%u)", num_parameters);
+@@ -625,7 +625,7 @@ obu_sub_mix_t *_obu_mp_sub_mix_new(io_context_t *ior, uint32_t count_label) {
+     return 0;
+   }
+ 
+-  val = ior_leb128_u32(r);  // num_audio_elements
++  val = ior_count(r);  // num_audio_elements
+   info("Number of audio elements(%u): ", val);
+   if (val) {
+     sub->audio_element_configs = array_new(val);
+@@ -651,7 +651,7 @@ obu_sub_mix_t *_obu_mp_sub_mix_new(io_context_t *ior, uint32_t count_label) {
+     return 0;
+   }
+ 
+-  val = ior_leb128_u32(r);  // num_layouts
++  val = ior_count(r);  // num_layouts
+   info("Number of layouts(%u)", val);
+   if (val) {
+     sub->loudness_layouts = array_new(val);
+diff --git a/code/src/iamf_dec/obu/parameter_base.c b/code/src/iamf_dec/obu/parameter_base.c
+index 90ca305..13d40fe 100755
+--- a/code/src/iamf_dec/obu/parameter_base.c
++++ b/code/src/iamf_dec/obu/parameter_base.c
+@@ -169,7 +169,7 @@ int _obu_pb_init(parameter_base_t *param_base, iamf_parameter_type_t type,
+     info("duration(%u), constant segment interval(%u)", param_base->duration,
+          param_base->constant_subblock_duration);
+     if (!param_base->constant_subblock_duration) {
+-      val = ior_leb128_u32(r);  // num_subblocks
++      val = ior_count(r);  // num_subblocks
+       info("Number of subblocks(%u):", val);
+       if (val > 0) {
+         param_base->subblock_durations = array_new(val);
+diff --git a/code/src/iamf_dec/obu/parameter_block_obu.c b/code/src/iamf_dec/obu/parameter_block_obu.c
+index c6dca30..ffb8781 100755
+--- a/code/src/iamf_dec/obu/parameter_block_obu.c
++++ b/code/src/iamf_dec/obu/parameter_block_obu.c
+@@ -80,7 +80,7 @@ iamf_parameter_block_obu_t *iamf_parameter_block_obu_new(
+   if (obu->base->param_definition_mode) {
+     obu->duration = ior_leb128_u32(r);
+     obu->constant_subblock_duration = ior_leb128_u32(r);
+-    if (!obu->constant_subblock_duration) num_subblocks = ior_leb128_u32(r);
++    if (!obu->constant_subblock_duration) num_subblocks = ior_count(r);
+   } else {
+     obu->duration = base->duration;
+     obu->constant_subblock_duration = base->constant_subblock_duration;
+@@ -99,6 +99,14 @@ iamf_parameter_block_obu_t *iamf_parameter_block_obu_new(
+       base->parameter_id, base->parameter_rate, base->param_definition_mode,
+       obu->duration, obu->constant_subblock_duration, num_subblocks);
+ 
++  // A subblock takes no byte when its layers carry no recon gain.
++  if (num_subblocks > ioc_remain(r) + 1024) {
++    error("Parameter block %u: too many subblocks, %u", parameter_id,
++          num_subblocks);
++    iamf_parameter_block_obu_free(obu);
++    return 0;
++  }
++
+   obu->subblocks = array_new(num_subblocks);
+   if (!obu->subblocks) {
+     def_err_msg_enomem("subblocks", def_pbo_str);
