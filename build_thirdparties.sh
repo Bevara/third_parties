@@ -1770,3 +1770,50 @@ emcmake cmake $source_path/hdf5-2.3.1 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS
 # the summary of the configuration, with its paths, would be in the module
 echo 'const char H5build_settings[] = "";' > src/H5build_settings.c
 emmake make "${MAKEFLAGS}" hdf5-static
+
+echo "Building verovio"
+# Verovio (RISM Digital Center, LGPL-3.0): sheet music, engraved as SVG. Only
+# the readers of MusicXML and MEI; the filter opens the .mxl packages itself.
+# verovio.patch, for what a module of the player lacks:
+# - the fonts come from the program instead of a directory
+#   (VRV_EMBEDDED_RESOURCES), and nothing goes to the console;
+# - a file Verovio did not expect ends in an exception - its assertions throw,
+#   and it does not call exit() - and so does a layout without end: the program
+#   is told of the work done (SpendWork);
+# - numbers out of range in a damaged file no longer loop for ever, take all the
+#   memory or read out of an array.
+#
+# Compiled as libcdr is, above, whose copy of the C++ library it is linked to
+# (std::_BV, see there). Hidden symbols, or the module exports all its names and
+# is 1.2 MB larger; no thread-local variables, whose initialization would be a
+# symbol that nothing resolves.
+cd $source_path
+wget -nc -O verovio-6.5.0.tar.gz https://github.com/rism-digital/verovio/archive/refs/tags/version-6.5.0.tar.gz
+rm -rf verovio-version-6.5.0
+tar -xf verovio-6.5.0.tar.gz
+patch -p1 -d $source_path/verovio-version-6.5.0 < $source_path/verovio.patch
+embuilder build --pic zlib
+mkdir -p $build_path/verovio
+cd $source_path/verovio-version-6.5.0
+rm -f $build_path/verovio/*.o $build_path/verovio/*.a
+VEROVIO_FLAGS="-fPIC -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -fvisibility=hidden -fvisibility-inlines-hidden -Dthread_local= -Os -fwrapv -w \
+  -Iinclude -Iinclude/vrv -Ilibmei/dist -Ilibmei/addons -Iexternal/crc -Iexternal/json -Iexternal/midifile/include -Iexternal/pugixml/src \
+  -Iexternal/tuning-library/include -Iexternal/harfbuzz/src -Iexternal/woff2/include -Iexternal/woff2/src -Iexternal/brotli/c/include \
+  -DNDEBUG -DVRV_EMBEDDED_RESOURCES -DBROTLI_STATIC -DNO_HUMDRUM_SUPPORT -DNO_PAE_SUPPORT -DNO_ABC_SUPPORT -DNO_GABC_SUPPORT \
+  -DNO_DARMS_SUPPORT -DNO_CMME_SUPPORT -DNO_MXL_SUPPORT -DNO_EDIT_SUPPORT -DNO_RUNTIME"
+VEROVIO_HARFBUZZ="-DHB_LEAN -DHB_MINI -DHB_OPTIMIZE_SIZE_MORE -DHB_NO_PRAGMA_GCC_DIAGNOSTIC_ERROR -DHB_NO_PRAGMA_GCC_DIAGNOSTIC_WARNING"
+verovio_object() { echo "$build_path/verovio/$(echo "${1%.*}" | tr / _).o"; }
+for f in src/*.cpp libmei/dist/*.cpp libmei/addons/*.cpp external/midifile/src/*.cpp external/crc/*.cpp external/pugixml/src/pugixml.cpp \
+         external/woff2/src/verovio-woff2.cc tools/c_wrapper.cpp; do
+  # what the definitions above leave out
+  case $f in *filereader*|*iohumdrum*|*iopae*|*ioabc*|*iogabc*|*iocmme*|*iodarms*|*editortoolkit*|*iomusxmloutput*|*featureextractor*) continue;; esac
+  while [ $(jobs -r | wc -l) -ge ${VEROVIO_JOBS:-8} ]; do sleep 0.2; done
+  em++ -c -std=c++20 $VEROVIO_FLAGS "$f" -o "$(verovio_object $f)" &
+done
+em++ -c -std=c++20 $VEROVIO_FLAGS $VEROVIO_HARFBUZZ '-DHB_CONFIG_OVERRIDE_H="verovio-hb-config.h"' external/harfbuzz/src/verovio-harfbuzz.cc \
+     -o $build_path/verovio/harfbuzz.o &
+emcc -c $VEROVIO_FLAGS external/brotli/c/verovio-brotli.c -o $build_path/verovio/brotli.o &
+wait
+cd $build_path/verovio
+emar rcs libverovio.a *.o
+perl -pi -e 's/St3__2/St3_BV/g' libverovio.a

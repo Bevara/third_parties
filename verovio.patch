@@ -1,0 +1,533 @@
+--- a/include/vrv/assert.h
++++ b/include/vrv/assert.h
+@@ -0,0 +1,20 @@
++/////////////////////////////////////////////////////////////////////////////
++// Name:        assert.h
++// Copyright (c) Authors and others. All rights reserved.
++/////////////////////////////////////////////////////////////////////////////
++
++/*
++ * With VRV_EMBEDDED_RESOURCES, an assertion that fails throws an exception,
++ * in a release build too: a file that Verovio did not expect is refused by the
++ * program, instead of ending it. (As the one of the C library, this header has
++ * no guard. It comes before it on the include path.)
++ */
++#undef assert
++#if defined(VRV_EMBEDDED_RESOURCES) && defined(__cplusplus)
++namespace vrv {
++[[noreturn]] void AssertionFailed();
++}
++#define assert(expression) ((expression) ? (void)0 : vrv::AssertionFailed())
++#else
++#include_next <assert.h>
++#endif
+--- a/include/vrv/fontstore.h
++++ b/include/vrv/fontstore.h
+@@ -16,6 +16,11 @@
+ 
+ namespace vrv {
+ 
++#ifdef VRV_EMBEDDED_RESOURCES
++/** The resource files (data/fonts and tuning-glyphnames.json), given by the program: NULL when it has none by that name */
++const unsigned char *EmbeddedResource(const char *name, size_t *size);
++#endif
++
+ //----------------------------------------------------------------------------
+ // FontStore
+ //----------------------------------------------------------------------------
+--- a/include/vrv/iomusxmlinput.h
++++ b/include/vrv/iomusxmlinput.h
+@@ -674,7 +674,7 @@
+     //
+ private:
+     /* octave offset */
+-    std::vector<int> m_octDis;
++    std::map<int, int> m_octDis;
+     /* measure repeats */
+     bool m_mRpt = false;
+     /* measure repeats */
+--- a/include/vrv/scoredef.h
++++ b/include/vrv/scoredef.h
+@@ -325,7 +325,7 @@
+     //
+ public:
+     bool m_setAsDrawing;
+-    bool m_insertScoreDef;
++    bool m_insertScoreDef = false;
+ 
+ private:
+     /** Flags for indicating whether labels need to be drawn or not */
+--- a/include/vrv/vrv.h
++++ b/include/vrv/vrv.h
+@@ -51,6 +51,15 @@
+ extern std::vector<std::string> logBuffer;
+ extern LogLevel logLevel;
+ extern bool loggingToBuffer;
++
++#ifdef VRV_EMBEDDED_RESOURCES
++/**
++ * Given by the program, which throws when there is too much work:
++ * an element gone through or created, a glyph or a line measured, a shape drawn.
++ */
++enum WorkKind { WORK_STEP, WORK_OBJECT, WORK_BOX, WORK_SHAPE };
++void SpendWork(WorkKind kind);
++#endif
+ bool LogBufferContains(const std::string &s);
+ void LogString(std::string message, LogLevel level);
+ 
+--- a/src/bboxdevicecontext.cpp
++++ b/src/bboxdevicecontext.cpp
+@@ -396,6 +396,9 @@
+ 
+ void BBoxDeviceContext::UpdateBB(int x1, int y1, int x2, int y2, char32_t glyph)
+ {
++#ifdef VRV_EMBEDDED_RESOURCES
++    SpendWork(WORK_BOX);
++#endif
+     if (m_isDeactivatedX && m_isDeactivatedY) {
+         return;
+     }
+--- a/src/customtuning.cpp
++++ b/src/customtuning.cpp
+@@ -52,8 +52,9 @@
+ {
+     if (s_glyphNames.size() > 0 && s_glyphCodes.size() > 0) return;
+ 
+-    std::ifstream glyphnames(doc->GetResources().GetPath() + "/tuning-glyphnames.json");
+-    std::string json((std::istreambuf_iterator<char>(glyphnames)), std::istreambuf_iterator<char>());
++    const std::vector<unsigned char> glyphnames
++        = FontStore::ReadFile(doc->GetResources().GetPath() + "/tuning-glyphnames.json");
++    const std::string json(glyphnames.begin(), glyphnames.end());
+     const nlohmann::json glyphs = nlohmann::json::parse(json, nullptr, false);
+     if (!glyphs.is_object()) {
+         LogError("Custom tuning: Invalid or missing file tuning-glyphnames.json");
+--- a/src/fontstore.cpp
++++ b/src/fontstore.cpp
+@@ -1260,6 +1260,11 @@
+ 
+ std::vector<unsigned char> FontStore::ReadFile(const std::string &filename)
+ {
++#ifdef VRV_EMBEDDED_RESOURCES
++    size_t size = 0;
++    const unsigned char *data = EmbeddedResource(filename.substr(filename.rfind('/') + 1).c_str(), &size);
++    return data ? std::vector<unsigned char>(data, data + size) : std::vector<unsigned char>();
++#else
+     std::ifstream fin(filename.c_str(), std::ios::in | std::ios::binary | std::ios::ate);
+     if (!fin.is_open()) return {};
+     const std::streamsize fileSize = static_cast<std::streamsize>(fin.tellg());
+@@ -1270,6 +1275,7 @@
+     std::vector<unsigned char> bytes(static_cast<size_t>(fileSize));
+     if (!fin.read(reinterpret_cast<char *>(bytes.data()), fileSize)) return {};
+     return bytes;
++#endif
+ }
+ 
+ } // namespace vrv
+--- a/src/horizontalaligner.cpp
++++ b/src/horizontalaligner.cpp
+@@ -63,6 +63,9 @@
+     for (int i = 0; i < this->GetAlignmentCount(); ++i) {
+         alignment = vrv_cast<const Alignment *>(this->GetChild(i));
+         assert(alignment);
++#ifdef VRV_EMBEDDED_RESOURCES
++        SpendWork(WORK_STEP);
++#endif
+ 
+         Fraction alignment_time = alignment->GetTime();
+         if (alignment_time == time) {
+--- a/src/iomei.cpp
++++ b/src/iomei.cpp
+@@ -4562,6 +4562,10 @@
+ 
+ bool MEIInput::ReadIncipits(pugi::xml_node root)
+ {
++#ifdef NO_PAE_SUPPORT
++    LogError("Plaine & Easie import is not supported in this build.");
++    return false;
++#else
+     pugi::xpath_node_set incipSet = root.select_nodes(".//incip");
+     if (incipSet.size() == 0) {
+         LogError("No <incip> element found in the MEI data");
+@@ -4626,6 +4630,7 @@
+     }
+ 
+     return success;
++#endif
+ }
+ 
+ bool MEIInput::ReadPages(Object *parent, pugi::xml_node pages)
+@@ -9278,7 +9283,7 @@
+ 
+ void MEIInput::UpgradeDurGesTo_4_0_0(pugi::xml_node element, DurationInterface *interface)
+ {
+-    if (element.attribute("dur.ges")) {
++    if (*element.attribute("dur.ges").as_string()) {
+         std::string durGes = element.attribute("dur.ges").as_string();
+         if (durGes.back() == 'p') {
+             interface->SetDurPpq(std::stoi(durGes));
+--- a/src/iomusxmlinput.cpp
++++ b/src/iomusxmlinput.cpp
+@@ -162,8 +162,6 @@
+ bool MusicXmlInput::HasAttributeWithValue(
+     const pugi::xml_node node, const std::string &attribute, const std::string &value) const
+ {
+-    assert(node);
+-
+     if (node.attribute(attribute.c_str()).value() == value) {
+         return true;
+     }
+@@ -172,8 +170,6 @@
+ 
+ bool MusicXmlInput::IsElement(const pugi::xml_node node, const std::string &name) const
+ {
+-    assert(node);
+-
+     if (std::string(node.name()) == name) {
+         return true;
+     }
+@@ -182,8 +178,6 @@
+ 
+ bool MusicXmlInput::HasContentWithValue(const pugi::xml_node node, const std::string &value) const
+ {
+-    assert(node);
+-
+     if (GetContent(node) == value) {
+         return true;
+     }
+@@ -192,8 +186,6 @@
+ 
+ std::string MusicXmlInput::GetContent(const pugi::xml_node node) const
+ {
+-    assert(node);
+-
+     if (node.text()) {
+         return std::string(node.text().as_string());
+     }
+@@ -253,7 +245,7 @@
+                 // (since it won't matter there) and set measureCount to -1, since it doesn't matter as well
+                 int steps = 1;
+                 for (int &num : m_meterCount) steps += num;
+-                const int endDuration = 4 * m_ppq * steps / m_meterUnit;
++                const int endDuration = 4 * m_ppq * steps / std::max(1, m_meterUnit);
+                 musicxml::ClefChange previousClefChange(
+                     -1, previousStaff, previousLayer, clefChange.m_clef, endDuration, false);
+                 this->AddClefs(previousMeasure, previousClefChange);
+@@ -605,7 +597,8 @@
+     }
+ 
+     std::string durStr;
+-    while (dur > 0) {
++    // without divisions, no duration can be written
++    while ((dur > 0) && (m_ppq > 0)) {
+         double quarters = (double)dur / (double)m_ppq;
+         quarters = pow(2, floor(log(quarters) / log(2)));
+         // limit space for now
+@@ -894,7 +887,7 @@
+     bool multiMetric = root.select_node("/score-partwise/part/measure[@non-controlling='yes']");
+     if (multiMetric) {
+         LogError("MusicXML import: Multimetric music detected. Import cancelled.");
+-        exit(1);
++        return false;
+     }
+ 
+     this->ReadMusicXmlTitle(root);
+@@ -975,7 +968,6 @@
+     m_staffGrpStack.push_back(staffGrp);
+ 
+     short int staffOffset = 0;
+-    m_octDis.push_back(0);
+ 
+     pugi::xpath_node scoreMidiBpm = root.select_node("/score-partwise/part[1]/measure[1]/sound[@tempo][1]");
+     if (scoreMidiBpm) {
+@@ -1052,7 +1044,7 @@
+             }
+             // this is the end of a part-group - we assume each opened part-group to be closed
+             else {
+-                m_staffGrpStack.pop_back();
++                if (m_staffGrpStack.size() > 1) m_staffGrpStack.pop_back();
+             }
+         }
+         else if (IsElement(xpathNode.node(), "score-part")) {
+@@ -1549,7 +1541,7 @@
+     short int nbStaves = 1;
+     pugi::xpath_node staves = node.select_node("attributes[1]/staves");
+     if (staves) {
+-        nbStaves = staves.node().text().as_int();
++        nbStaves = std::clamp(staves.node().text().as_int(), 1, 128);
+     }
+     if (nbStaves > 1) {
+         if (m_label) staffGrp->AddChild(m_label);
+@@ -1597,8 +1589,6 @@
+                     m_labelAbbr = NULL;
+                 }
+                 staffGrp->AddChild(staffDef);
+-                // set initial octave shift
+-                m_octDis.push_back(0);
+             }
+ 
+             // clef sign - first look if we have a clef-sign with the corresponding staff @number
+@@ -1746,7 +1736,7 @@
+             // ppq
+             pugi::xpath_node divisions = child.select_node("divisions");
+             if (divisions) {
+-                m_ppq = divisions.node().text().as_int();
++                m_ppq = std::max(1, divisions.node().text().as_int());
+                 staffDef->SetPpq(m_ppq);
+                 this->UpdateMeasureDuration();
+             }
+@@ -2165,7 +2155,7 @@
+     if (divisions) {
+         // we'll only convert this to MEI if it actually changes
+         divisionChange = (m_ppq != divisions.text().as_int());
+-        m_ppq = divisions.text().as_int();
++        m_ppq = std::max(1, divisions.text().as_int());
+         this->UpdateMeasureDuration();
+     }
+ 
+@@ -3761,8 +3751,7 @@
+                     continue; // handled with fret
+                 }
+                 else if (technicalChildName == "fret") {
+-                    assert(isTablature);
+-
++                    // (a fret may be given on an ordinary staff too)
+                     // set @tab.string and @tab.fret
+                     const int fret = technicalChild.text().as_int();
+                     const int course = technical.child("string").text().as_int();
+@@ -4274,7 +4263,7 @@
+     assert(section);
+ 
+     if (node.attribute("new-page").as_bool()) {
+-        const int pageBreaks = node.attribute("blank-page").as_int() + 1;
++        const int pageBreaks = std::min(node.attribute("blank-page").as_int(), 100) + 1;
+         for (int i = 0; i < pageBreaks; ++i) {
+             Pb *pb = new Pb();
+             section->AddChild(pb);
+@@ -5482,7 +5471,7 @@
+         MeterSig *meterSig = new MeterSig();
+         data_METERCOUNT_pair count = meterSig->AttMeterSigLog::StrToMetercountPair(iter1->node().text().as_string());
+         meterSig->SetCount(count);
+-        int currentUnit = iter2->node().text().as_int();
++        int currentUnit = std::max(1, iter2->node().text().as_int());
+         meterSig->SetUnit(currentUnit);
+         parent->AddChild(meterSig);
+         std::vector<int> currentCount;
+@@ -5542,6 +5531,7 @@
+ void MusicXmlInput::SetChordStaff(Layer *layer)
+ {
+     // if all notes in the chord have @staff attribute set one for the chord as well
++    if (!m_elementStackMap.at(layer).back()->Is(CHORD)) return; // it may be a tabGrp
+     Chord *chord = vrv_cast<Chord *>(m_elementStackMap.at(layer).back());
+     if (!chord) return;
+ 
+@@ -5554,6 +5544,7 @@
+     if (it != chord->GetChildren().end()) return;
+ 
+     // if all notes have @staff attribute, but it's not the same staff at least of one note - leave it as is
++    if (!chord->GetFirst(NOTE)) return;
+     const auto chordStaff = vrv_cast<Note *>(chord->GetFirst(NOTE))->GetStaff();
+     it = find_if(children.begin(), children.end(), [&chordStaff](Object *object) {
+         if (!object->Is(NOTE)) return false;
+--- a/src/keysig.cpp
++++ b/src/keysig.cpp
+@@ -392,6 +392,7 @@
+         default: keySet = 4; break;
+     }
+ 
++    if (pitch < PITCHNAME_c || pitch > PITCHNAME_b) return OCTAVE_OFFSET;
+     int octave = octave_map[accidSet][keySet][pitch - 1] + OCTAVE_OFFSET;
+ 
+     int disPlace = 0;
+--- a/src/note.cpp
++++ b/src/note.cpp
+@@ -332,7 +332,7 @@
+             if (decimal.quot > 0) fretStr.push_back(SMUFL_EBE0_luteItalianFret0 + decimal.quot);
+             if (decimal.rem <= 9) fretStr.push_back(SMUFL_EBE0_luteItalianFret0 + decimal.rem);
+             if (course >= 7) strike = 1; // course 7 and fretted courses >= 8 use a ledger line
+-            underline = std::max(0, course - 7); // compressed ledger lines for fretted courses >= 8
++            underline = std::clamp(course - 7, 0, 10); // compressed ledger lines for fretted courses >= 8
+         }
+         else {
+             // open courses >= 8 just use the number of the course on stave line 7
+@@ -416,13 +416,13 @@
+             // + A B C D ...
+             if (fret == 0) {
+                 fretStr = SMUFL_EA51_figbass1; // substitute for 1 with oblique stroke
+-                strike = course - 5; // 6 course 1 strike, 7 course 2 strikes, ...
++                strike = std::min(course - 5, 10); // 6 course 1 strike, 7 course 2 strikes, ...
+             }
+             else {
+                 // The German tablature uppercase letters A-N are contiguous, correctly omitting J
+                 static_assert(SMUFL_EC23_luteGermanNUpper == SMUFL_EC17_luteGermanAUpper + 13 - 1);
+                 fretStr = SMUFL_EC17_luteGermanAUpper + fret - 1;
+-                overline = course - 6; // 6 course 0 overline, 7 course 1 overline, ...
++                overline = std::min(course - 6, 10); // 6 course 0 overline, 7 course 1 overline, ...
+             }
+         }
+         else if (course >= 1 && course <= 5 && fret == 0) {
+--- a/src/object.cpp
++++ b/src/object.cpp
+@@ -183,6 +183,9 @@
+ 
+ void Object::Init(ClassId classId)
+ {
++#ifdef VRV_EMBEDDED_RESOURCES
++    SpendWork(WORK_OBJECT);
++#endif
+     m_classId = classId;
+     m_parent = NULL;
+     // Flags
+@@ -426,6 +429,8 @@
+         return copy.GetAttributes(attributes, false);
+     }
+ 
++#ifndef VRV_EMBEDDED_RESOURCES
++    // Not for drawing: only what the element does not know is asked for (see Syllable::MarkupAddSyl)
+     AttModule::GetAnalytical(this, attributes);
+     AttModule::GetCmn(this, attributes);
+     AttModule::GetCmnornaments(this, attributes);
+@@ -448,6 +453,7 @@
+     AttModule::GetStringtab(this, attributes);
+     AttModule::GetUsersymbols(this, attributes);
+     AttModule::GetVisual(this, attributes);
++#endif
+ 
+     for (auto &pair : m_unsupported) {
+         attributes->push_back({ pair.first, pair.second });
+@@ -1108,6 +1114,9 @@
+     if (functor.GetCode() == FUNCTOR_STOP) {
+         return;
+     }
++#ifdef VRV_EMBEDDED_RESOURCES
++    SpendWork(WORK_STEP);
++#endif
+ 
+     if (!skipFirst) {
+         FunctorCode code = this->Accept(functor);
+@@ -1162,6 +1171,9 @@
+     if (functor.GetCode() == FUNCTOR_STOP) {
+         return;
+     }
++#ifdef VRV_EMBEDDED_RESOURCES
++    SpendWork(WORK_STEP);
++#endif
+ 
+     if (!skipFirst) {
+         FunctorCode code = this->Accept(functor);
+--- a/src/plistinterface.cpp
++++ b/src/plistinterface.cpp
+@@ -52,6 +52,10 @@
+ void PlistInterface::AddRefAllowDuplicate(const std::string &ref)
+ {
+     xsdAnyURI_List references = this->GetPlist();
++#ifdef VRV_EMBEDDED_RESOURCES
++    // a repeat may be taken any number of times, and the list is copied each time
++    for (size_t i = 0; i <= references.size(); i += 32) SpendWork(WORK_OBJECT);
++#endif
+     references.push_back(ref);
+     this->SetPlist(references);
+ }
+--- a/src/resources.cpp
++++ b/src/resources.cpp
+@@ -303,6 +303,9 @@
+ 
+ std::string Resources::FindSmuflMetadata(const std::string &fontFilename)
+ {
++#ifdef VRV_EMBEDDED_RESOURCES
++    return "";
++#else
+     const std::filesystem::path fontPath(fontFilename);
+     const std::string stem = fontPath.stem().string();
+     std::vector<std::filesystem::path> candidates = { fontPath.parent_path() / (stem + ".json"),
+@@ -327,6 +330,7 @@
+         if (std::filesystem::is_regular_file(candidate, error)) return candidate.string();
+     }
+     return "";
++#endif
+ }
+ 
+ char32_t Resources::GetSmuflGlyphForUnicodeChar(const char32_t unicodeChar)
+--- a/src/setscoredeffunctor.cpp
++++ b/src/setscoredeffunctor.cpp
+@@ -337,7 +337,7 @@
+     staff->m_drawingStaffDef = m_currentStaffDef;
+     assert(staff->m_drawingTuning == NULL);
+     staff->m_drawingTuning = vrv_cast<Tuning *>(m_currentStaffDef->FindDescendantByType(TUNING));
+-    staff->m_drawingLines = m_currentStaffDef->GetLines();
++    staff->m_drawingLines = std::min(m_currentStaffDef->GetLines(), 100);
+     staff->m_drawingNotationType = m_currentStaffDef->GetNotationtype();
+     staff->m_drawingStaffSize = 100;
+     if (m_currentStaffDef->HasScale()) {
+@@ -781,7 +781,7 @@
+     staff->m_drawingStaffDef = m_currentStaffDef;
+     assert(staff->m_drawingTuning == NULL);
+     staff->m_drawingTuning = vrv_cast<Tuning *>(m_currentStaffDef->FindDescendantByType(TUNING));
+-    staff->m_drawingLines = m_currentStaffDef->GetLines();
++    staff->m_drawingLines = std::min(m_currentStaffDef->GetLines(), 100);
+     staff->m_drawingNotationType = m_currentStaffDef->GetNotationtype();
+     staff->m_drawingStaffSize = 100;
+     if (m_currentStaffDef->HasScale()) {
+--- a/src/staff.cpp
++++ b/src/staff.cpp
+@@ -301,6 +301,8 @@
+ {
+     assert(left < right);
+ 
++    // more is a damaged file: the note is not on the page
++    count = std::min(count, 200);
+     if ((int)lines.size() < count) lines.resize(count);
+     for (int i = 0; i < count; ++i) {
+         lines.at(i).AddDash(left, right, extension, event);
+--- a/src/svgdevicecontext.cpp
++++ b/src/svgdevicecontext.cpp
+@@ -731,6 +731,9 @@
+ 
+ pugi::xml_node SvgDeviceContext::AddChild(std::string name)
+ {
++#ifdef VRV_EMBEDDED_RESOURCES
++    SpendWork(WORK_SHAPE);
++#endif
+     pugi::xml_node g = m_currentNode.child("g");
+     // Text boxes and boxes added between segment draws must not change where later shapes are inserted.
+     while (g && m_boundingBoxNodes.contains(g)) {
+--- a/src/toolkit.cpp
++++ b/src/toolkit.cpp
+@@ -679,6 +679,7 @@
+     else if (inputFrom == VOLPIANO) {
+         input = new VolpianoInput(&m_doc);
+     }
++#ifndef NO_CMME_SUPPORT
+     else if (inputFrom == CMME) {
+         if (m_options->m_durationEquivalence.GetValue() != DURATION_EQ_minima) {
+             LogWarning("CMME input uses 'minima' duration equivalence, changing the option accordingly.");
+@@ -686,6 +687,7 @@
+         }
+         input = new CmmeInput(&m_doc);
+     }
++#endif
+ #ifndef NO_HUMDRUM_SUPPORT
+     else if (inputFrom == HUMDRUM) {
+         // LogInfo("Importing Humdrum data");
+--- a/src/view_element.cpp
++++ b/src/view_element.cpp
+@@ -1388,7 +1388,7 @@
+     }
+ 
+     // We do not support more than three chars
+-    const int num = multiRest->HasNum() ? std::min(multiRest->GetNum(), 999) : 1;
++    const int num = multiRest->HasNum() ? std::clamp(multiRest->GetNum(), 1, 999) : 1;
+ 
+     const int multiRestThickness
+         = m_doc->GetDrawingUnit(staffNotationSize) * m_doc->GetOptions()->m_multiRestThickness.GetValue();
+--- a/src/vrv.cpp
++++ b/src/vrv.cpp
+@@ -88,6 +88,9 @@
+ 
+ void LogString(std::string message, LogLevel level)
+ {
++#ifdef VRV_EMBEDDED_RESOURCES
++    return;
++#endif
+     if (loggingToBuffer) {
+         if (LogBufferContains(message)) return;
+         logBuffer.push_back(message);
