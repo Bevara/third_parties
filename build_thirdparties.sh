@@ -1543,6 +1543,10 @@ echo "Building libcdr"
 # the four archives that implement them (with setjmp, used by plutovg) are
 # copied next to the library. update_libs.sh links none of this to the solver.
 git -C $source_path/libcdr apply --check ../libcdr.patch 2>/dev/null && git -C $source_path/libcdr apply ../libcdr.patch
+# lunasvg.patch: a dash far shorter than the path it is on never ended, and a
+# mask far outside of the picture was drawn on no canvas at all.
+# Coordinates are kept within what its 32-bit integers hold.
+git -C $source_path/lunasvg apply --check ../lunasvg.patch 2>/dev/null && git -C $source_path/lunasvg apply ../lunasvg.patch
 embuilder build --pic libc++-legacyexcept libc++abi-legacyexcept libunwind-legacyexcept libemcc-legacysjlj
 mkdir -p $build_path/libcdr
 cd $build_path/libcdr

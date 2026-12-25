@@ -1,0 +1,120 @@
+diff --git a/plutovg/source/plutovg-ft-raster.c b/plutovg/source/plutovg-ft-raster.c
+index 4f2f073..0e5acf6 100644
+--- a/plutovg/source/plutovg-ft-raster.c
++++ b/plutovg/source/plutovg-ft-raster.c
+@@ -364,7 +364,7 @@ PVG_FT_END_STMNT
+       ras.ey    = ey;
+     }
+ 
+-    ras.invalid = ( (unsigned int)ey >= (unsigned int)ras.count_ey ||
++    ras.invalid = ( (unsigned long)ey >= (unsigned long)ras.count_ey ||
+                                   ex >= ras.count_ex           );
+   }
+ 
+diff --git a/plutovg/source/plutovg-path.c b/plutovg/source/plutovg-path.c
+index 2efaa63..e88e449 100644
+--- a/plutovg/source/plutovg-path.c
++++ b/plutovg/source/plutovg-path.c
+@@ -469,6 +469,7 @@ void plutovg_path_traverse_flatten(const plutovg_path_t* path, plutovg_path_trav
+     }
+ 
+     const float threshold = 0.25f;
++    int splits = 1 << 18; /* for the whole path: a curve far larger than the picture has no end */
+ 
+     plutovg_path_iterator_t it;
+     plutovg_path_iterator_init(&it, path);
+@@ -507,11 +508,12 @@ void plutovg_path_traverse_flatten(const plutovg_path_t* path, plutovg_path_trav
+                     l = 1.f;
+                 }
+ 
+-                if(d < threshold*l || b == beziers + 31) {
++                if(d < threshold*l || b == beziers + 31 || splits <= 0) {
+                     plutovg_point_t p = { b->x4, b->y4 };
+                     traverse_func(closure, PLUTOVG_PATH_COMMAND_LINE_TO, &p, 1);
+                     --b;
+                 } else {
++                    splits--;
+                     split_bezier(b, b + 1, b);
+                     ++b;
+                 }
+@@ -531,6 +533,7 @@ typedef struct {
+     plutovg_point_t current_point;
+     plutovg_path_traverse_func_t traverse_func;
+     void* closure;
++    int remaining;
+ } dasher_t;
+ 
+ static void dash_traverse_func(void* closure, plutovg_path_command_t command, const plutovg_point_t* points, int npoints)
+@@ -553,7 +556,8 @@ static void dash_traverse_func(void* closure, plutovg_path_command_t command, co
+     float dy = p1.y - p0.y;
+     float dist0 = sqrtf(dx*dx + dy*dy);
+     float dist1 = 0.f;
+-    while(dist0 - dist1 > dasher->dashes[dasher->index % dasher->ndashes] - dasher->phase) {
++    while(dist0 - dist1 > dasher->dashes[dasher->index % dasher->ndashes] - dasher->phase && dasher->remaining > 0) {
++        dasher->remaining--;
+         dist1 += dasher->dashes[dasher->index % dasher->ndashes] - dasher->phase;
+         float a = dist1 / dist0;
+         plutovg_point_t p = { p0.x + a * dx, p0.y + a * dy };
+@@ -608,6 +612,7 @@ void plutovg_path_traverse_dashed(const plutovg_path_t* path, float offset, cons
+     dasher.current_point = PLUTOVG_EMPTY_POINT;
+     dasher.traverse_func = traverse_func;
+     dasher.closure = closure;
++    dasher.remaining = 100000; /* tiny dashes on a huge path: solid from there on */
+     plutovg_path_traverse_flatten(path, dash_traverse_func, &dasher);
+ }
+ 
+diff --git a/plutovg/source/plutovg-rasterize.c b/plutovg/source/plutovg-rasterize.c
+index 559f0ee..0a78cc1 100644
+--- a/plutovg/source/plutovg-rasterize.c
++++ b/plutovg/source/plutovg-rasterize.c
+@@ -189,7 +189,18 @@ static void ft_outline_destroy(PVG_FT_Outline* outline)
+     free(outline);
+ }
+ 
+-#define FT_COORD(x) (PVG_FT_Pos)(roundf(x * 64))
++/* further than this from the picture, 26.6 numbers overflow a 32-bit long */
++#define FT_COORD_MAX 262144.f
++static PVG_FT_Pos ft_coord(float x)
++{
++    if(!(x > -FT_COORD_MAX))
++        x = -FT_COORD_MAX;
++    if(x > FT_COORD_MAX)
++        x = FT_COORD_MAX;
++    return (PVG_FT_Pos)(roundf(x * 64));
++}
++
++#define FT_COORD(x) ft_coord(x)
+ static void ft_outline_move_to(PVG_FT_Outline* ft, float x, float y)
+ {
+     ft->points[ft->n_points].x = FT_COORD(x);
+@@ -305,6 +316,8 @@ static PVG_FT_Outline* ft_outline_convert_stroke(const plutovg_path_t* path, con
+     double scale = hypot(scale_x, scale_y) / PLUTOVG_SQRT2;
+     double width = stroke_data->style.width * scale;
+ 
++    if(!(width < FT_COORD_MAX))
++        width = FT_COORD_MAX;
+     PVG_FT_Fixed ftWidth = (PVG_FT_Fixed)(width * 0.5 * (1 << 6));
+     PVG_FT_Fixed ftMiterLimit = (PVG_FT_Fixed)(stroke_data->style.miter_limit * (1 << 16));
+ 
+diff --git a/source/graphics.cpp b/source/graphics.cpp
+index 248c087..71dbc9a 100644
+--- a/source/graphics.cpp
++++ b/source/graphics.cpp
+@@ -496,13 +496,15 @@ std::shared_ptr<Canvas> Canvas::create(const Bitmap& bitmap)
+ std::shared_ptr<Canvas> Canvas::create(float x, float y, float width, float height)
+ {
+     constexpr int kMaxSize = 1 << 15;
+-    if(width <= 0 || height <= 0 || width >= kMaxSize || height >= kMaxSize)
++    constexpr float kMaxArea = 1 << 26;
++    constexpr float kMaxOffset = 1 << 20;
++    if(!(width > 0 && height > 0 && width < kMaxSize && height < kMaxSize && width * height < kMaxArea && std::fabs(x) < kMaxOffset && std::fabs(y) < kMaxOffset))
+         return std::shared_ptr<Canvas>(new Canvas(0, 0, 1, 1));
+     auto l = static_cast<int>(std::floor(x));
+     auto t = static_cast<int>(std::floor(y));
+     auto r = static_cast<int>(std::ceil(x + width));
+     auto b = static_cast<int>(std::ceil(y + height));
+-    return std::shared_ptr<Canvas>(new Canvas(l, t, r - l, b - t));
++    return std::shared_ptr<Canvas>(new Canvas(l, t, std::max(1, r - l), std::max(1, b - t)));
+ }
+ 
+ std::shared_ptr<Canvas> Canvas::create(const Rect& extents)
