@@ -382,12 +382,17 @@ done
 
 
 echo "Building libtiff"
+# JPEG and Zstandard are given by hand: the filter brings libjpeg, and zstd's
+# decoder in a single file, that configure would not find. The JPEG part uses
+# setjmp, kept in the module (SUPPORT_LONGJMP=wasm, see the filter's CMakeLists).
 cd $source_path/libtiff
 ./autogen.sh
 mkdir -p $build_path/libtiff
 cd $build_path/libtiff
-emconfigure $source_path/libtiff/configure --disable-shared --disable-tools --disable-tests --disable-contrib --disable-docs CFLAGS="-fPIC" CXXFLAGS="-fPIC" --with-pic
-emmake make "${MAKEFLAGS}"
+emconfigure $source_path/libtiff/configure --disable-shared --disable-tools --disable-tests --disable-contrib --disable-docs --disable-cxx --disable-jpeg --disable-zstd --disable-webp --disable-lzma --disable-lerc --disable-jbig --disable-libdeflate --with-pic \
+  CFLAGS="-O2 -fPIC -sSUPPORT_LONGJMP=wasm -DJPEG_SUPPORT=1 -DOJPEG_SUPPORT=1 -DZSTD_SUPPORT=1 -DNDEBUG -I$source_path/../libtiff/include/jpeg -I$source_path/../libtiff"
+emmake make "${MAKEFLAGS}" -C port
+emmake make "${MAKEFLAGS}" -C libtiff libtiff.la
 
 echo "Building libaiff"
 cd $source_path/libaiff
