@@ -1,0 +1,22 @@
+ac3dec: a dependent frame that only adds channels, without giving again those that
+come after them in the layout, left the latter with the sound of others or none.
+--- a/libavcodec/ac3dec.c
++++ b/libavcodec/ac3dec.c
+@@ -1749,6 +1749,17 @@
+         av_channel_layout_uninit(&avctx->ch_layout);
+         av_channel_layout_from_mask(&avctx->ch_layout, channel_layout);
+ 
++        /* The channels of the independent frame, that the dependent one may
++         * leave as they are, move when others come before them. */
++        for (int i = 0, src = 0; i < 64; i++) {
++            if (ich_layout & (1ULL << i)) {
++                int index = av_channel_layout_index_from_channel(&avctx->ch_layout, i);
++                if (index >= 0 && index < EAC3_MAX_CHANNELS)
++                    extended_channel_map[index] = src;
++                src++;
++            }
++        }
++
+         for (ch = 0; ch < EAC3_MAX_CHANNELS; ch++) {
+             if (s->channel_map & (1 << (EAC3_MAX_CHANNELS - ch - 1))) {
+                 if (ff_eac3_custom_channel_map_locations[ch][0]) {

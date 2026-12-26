@@ -119,6 +119,18 @@ embuilder build libc libc++ libc++abi zlib --pic
 # emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-stripping --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --enable-decoder=adpcm_g726 --enable-decoder=adpcm_g726le
 # emmake make "${MAKEFLAGS}"
 
+# ffmpeg-eac3.patch: the side channels of a 7.1 sound, when the dependent frame
+# does not give them again. The transforms in double precision and in integers,
+# 13 MB that E-AC-3 does not use, are taken out of the archive; eac3_stubs.c in
+# the filter stands for their tables.
+# echo "Building ffmpeg-eac3"
+# git -C $source_path/ffmpeg apply $source_path/ffmpeg-eac3.patch
+# mkdir -p $build_path/ffmpeg-eac3
+# cd $build_path/ffmpeg-eac3
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=eac3
+# emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o
+
 # echo "Building ffmpeg-ffv1"
 # mkdir -p $build_path/ffmpeg-ffv1
 # cd $build_path/ffmpeg-ffv1
