@@ -322,3 +322,9 @@
 [submodule "mpeg-pcc-tmc13"]
 	path = mpeg-pcc-tmc13
 	url = https://github.com/MPEGGroup/mpeg-pcc-tmc13
+[submodule "libadm"]
+	path = libadm
+	url = https://github.com/ebu/libadm
+[submodule "libear"]
+	path = libear
+	url = https://github.com/ebu/libear

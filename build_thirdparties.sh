@@ -1949,3 +1949,23 @@ done
 wait
 emar rcs libwebifc.a *.o
 perl -pi -e 's/St3__2/St3_BV/g' libwebifc.a
+
+echo "Building libadm and libear"
+# Sound described by the Audio Definition Model (ITU-R BS.2076) and its rendering
+# (ITU-R BS.2127), of the EBU, both Apache-2.0, with Eigen (MPL-2.0), KissFFT and
+# xsimd (BSD-3-Clause), RapidXML (Boost licence or MIT) and the headers of Boost,
+# from Emscripten's port. Compiled as libcdr is, above, whose copy of the C++
+# library they are linked to (std::_BV, see there): both throw.
+git -C $source_path/libear submodule update --init --depth 1 submodules/eigen submodules/kissfft submodules/xsimd
+embuilder build boost_headers
+ADM_FLAGS="-O2 -fPIC -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -sUSE_BOOST_HEADERS=1 -DNDEBUG -w -fvisibility=hidden -fvisibility-inlines-hidden -isystem $source_path/../libcdr/include"
+ADM_BOOST=$(em-config CACHE)/sysroot/include
+for lib in adm ear; do
+  up=$(echo $lib | tr a-z A-Z)
+  mkdir -p $build_path/lib$lib
+  cd $build_path/lib$lib
+  emcmake cmake $source_path/lib$lib $CMAKE_BUILD_TYPE -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBoost_INCLUDE_DIR=$ADM_BOOST -DBoost_NO_BOOST_CMAKE=ON \
+    -D${up}_UNIT_TESTS=OFF -D${up}_EXAMPLES=OFF -D${up}_PACKAGE_AND_INSTALL=OFF -DEAR_SIMD=OFF -DCMAKE_C_FLAGS="$ADM_FLAGS" -DCMAKE_CXX_FLAGS="$ADM_FLAGS"
+  emmake make $lib "${MAKEFLAGS}"
+  perl -pi -e 's/St3__2/St3_BV/g' src/lib$lib.a
+done
