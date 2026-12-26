@@ -1,12 +1,12 @@
 diff --git a/bevara/CMakeLists.txt b/bevara/CMakeLists.txt
 new file mode 100644
-index 0000000..856045a
+index 0000000..8a828b0
 --- /dev/null
 +++ b/bevara/CMakeLists.txt
 @@ -0,0 +1,18 @@
 +# libiamf and the renderer it needs (oar), in one static library, without the
-+# binaural renderer: its filters weigh tens of megabytes. The codec libraries
-+# are given by the caller.
++# binaural renderer: its filters weigh tens of megabytes. Neither Opus, AAC nor
++# FLAC is decoded here, see decoded.c.
 +cmake_minimum_required(VERSION 3.15)
 +project(iamf_all C)
 +set(CMAKE_C_STANDARD 11)
@@ -15,13 +15,72 @@ index 0000000..856045a
 +list(FILTER IAMF EXCLUDE REGEX "vlogging|/debug/")
 +file(GLOB_RECURSE OAR ${OAR_SOURCE}/src/*.c)
 +list(FILTER OAR EXCLUDE REGEX "/renderer/obr/|wavwriter|/clog.c")
-+add_library(iamf STATIC ${IAMF} ${OAR})
-+target_compile_definitions(iamf PRIVATE CONFIG_OPUS_CODEC CONFIG_AAC_CODEC CONFIG_FLAC_CODEC NDEBUG)
++add_library(iamf STATIC ${IAMF} ${OAR} decoded.c)
++target_compile_definitions(iamf PRIVATE NDEBUG)
 +set(I ${IAMF_SOURCE}/code)
 +target_include_directories(iamf PRIVATE ${I}/include ${I}/src/iamf_dec ${I}/src/iamf_dec/codec ${I}/src/iamf_dec/codec/opus
 +	${I}/src/iamf_dec/codec/aac ${I}/src/iamf_dec/codec/flac ${I}/src/iamf_dec/common ${I}/src/iamf_dec/obu ${I}/dep_external/include
 +	${OAR_SOURCE}/include ${OAR_SOURCE}/src ${OAR_SOURCE}/src/common ${OAR_SOURCE}/src/utility ${OAR_SOURCE}/src/limiter ${OAR_SOURCE}/src/renderer
-+	${OAR_SOURCE}/src/renderer/ear ${OAR_SOURCE}/src/renderer/olr ${OAR_SOURCE}/src/renderer/olr/object_audio_renderer ${CODEC_INCLUDES})
++	${OAR_SOURCE}/src/renderer/ear ${OAR_SOURCE}/src/renderer/olr ${OAR_SOURCE}/src/renderer/olr/object_audio_renderer)
+diff --git a/bevara/decoded.c b/bevara/decoded.c
+new file mode 100644
+index 0000000..d7fbf4a
+--- /dev/null
++++ b/bevara/decoded.c
+@@ -0,0 +1,53 @@
++/*
++ *  The codec of the substreams that were decoded before the library sees them:
++ *  their frames hold 16-bit samples of this machine, interleaved, instead of the
++ *  coded sound. An empty one is a frame that was lost: silence.
++ */
++#include <string.h>
++
++#include "iamf_codec.h"
++#include "IAMF_defines.h"
++
++static int decoded_init(iamf_codec_context_t *ths)
++{
++	(void)ths;
++	return IAMF_OK;
++}
++
++static int decoded_decode(iamf_codec_context_t *ths, uint8_t *buf[], uint32_t len[], uint32_t count, void *pcm, const uint32_t frame_size)
++{
++	float *out = (float *)pcm;
++	uint32_t i, c, s;
++	if (count != ths->streams)
++		return IAMF_ERR_BAD_ARG;
++	for (i = 0; i < count; i++)
++	{
++		uint32_t channels = i < ths->coupled_streams ? 2 : 1;
++		uint32_t n = buf[i] ? len[i] / (2 * channels) : 0;
++		if (n > frame_size)
++			n = frame_size;
++		for (c = 0; c < channels; c++, out += frame_size)
++		{
++			for (s = 0; s < n; s++)
++			{
++				int16_t v;
++				memcpy(&v, buf[i] + 2 * (s * channels + c), 2);
++				out[s] = v / 32768.f;
++			}
++			memset(out + n, 0, (frame_size - n) * sizeof(float));
++		}
++	}
++	return (int)frame_size;
++}
++
++static int decoded_close(iamf_codec_context_t *ths)
++{
++	(void)ths;
++	return IAMF_OK;
++}
++
++const iamf_codec_t iamf_decoded_decoder = {
++	.init = decoded_init,
++	.decode = decoded_decode,
++	.close = decoded_close,
++};
 diff --git a/code/src/iamf_dec/codec/aac/aac_multistream_decoder.c b/code/src/iamf_dec/codec/aac/aac_multistream_decoder.c
 index 53ac29c..a368399 100755
 --- a/code/src/iamf_dec/codec/aac/aac_multistream_decoder.c
@@ -210,10 +269,38 @@ index 33eb109..7e6eb9d 100755
  uint32_t ior_skip(io_context_t* ctx, uint32_t n);
  uint32_t ior_string(io_context_t* ctx, char* str, uint32_t n);
 diff --git a/code/src/iamf_dec/iamf_core_decoder.c b/code/src/iamf_dec/iamf_core_decoder.c
-index 9f3b5c7..7fcf1df 100755
+index 9f3b5c7..a38cf9f 100755
 --- a/code/src/iamf_dec/iamf_core_decoder.c
 +++ b/code/src/iamf_dec/iamf_core_decoder.c
-@@ -94,7 +94,7 @@ static int iamf_core_decoder_convert_mono(iamf_core_decoder_t *ths, float *out,
+@@ -68,21 +68,24 @@ typedef struct FloatMatrix {
+   int column;
+ } FloatMatrix;
+ 
++/* Opus, AAC and FLAC are decoded outside of the library: bevara/decoded.c */
++extern const iamf_codec_t iamf_decoded_decoder;
++
+ static const iamf_codec_t *_g_codecs[] = {0,
+ #ifdef CONFIG_OPUS_CODEC
+                                           &iamf_opus_decoder,
+ #else
+-                                          0,
++                                          &iamf_decoded_decoder,
+ #endif
+ #ifdef CONFIG_AAC_CODEC
+                                           &iamf_aac_decoder,
+ #else
+-                                          0,
++                                          &iamf_decoded_decoder,
+ #endif
+ #ifdef CONFIG_FLAC_CODEC
+                                           &iamf_flac_decoder,
+ #else
+-                                          0,
++                                          &iamf_decoded_decoder,
+ #endif
+                                           &iamf_pcm_decoder
+ 
+@@ -94,7 +97,7 @@ static int iamf_core_decoder_convert_mono(iamf_core_decoder_t *ths, float *out,
  
    memset(out, 0, sizeof(float) * frame_size * ths->ctx->channels);
    for (int i = 0; i < ths->ctx->channels; ++i) {
@@ -222,7 +309,7 @@ index 9f3b5c7..7fcf1df 100755
        memcpy(&out[frame_size * i], &in[frame_size * map[i]],
               frame_size * sizeof(float));
      else
-@@ -269,7 +269,9 @@ int iamf_core_decoder_decode(iamf_core_decoder_t *ths, uint8_t *buffer[],
+@@ -269,7 +272,9 @@ int iamf_core_decoder_decode(iamf_core_decoder_t *ths, uint8_t *buffer[],
    if (!ths->buffer) {
      float *block = 0;
  
@@ -233,7 +320,7 @@ index 9f3b5c7..7fcf1df 100755
      if (!block) return IAMF_ERR_ALLOC_FAIL;
      ths->buffer = block;
    }
-@@ -283,6 +285,13 @@ int iamf_core_decoder_decode(iamf_core_decoder_t *ths, uint8_t *buffer[],
+@@ -283,6 +288,13 @@ int iamf_core_decoder_decode(iamf_core_decoder_t *ths, uint8_t *buffer[],
    return ret;
  }
  

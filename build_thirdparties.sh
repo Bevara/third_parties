@@ -1837,11 +1837,12 @@ perl -pi -e 's/St3__2/St3_BV/g' libverovio.a
 
 echo "Building libiamf"
 # The Alliance for Open Media's reference decoder of IAMF (immersive audio) and
-# its renderer, oar, both BSD-3-Clause-Clear, in one static library. It decodes
-# with the opus, fdk-aac and flac built above.
+# its renderer, oar, both BSD-3-Clause-Clear, in one static library, without the
+# codecs: the substreams are decoded by other filters.
 # - the repository holds 3 GB of test files: only its code is fetched;
 # - the binaural renderer is left out, its filters weigh tens of megabytes;
-# - libiamf.patch adds bevara/CMakeLists.txt and bounds what is read from a
+# - libiamf.patch adds bevara/, with the codec of the substreams decoded outside,
+#   and bounds what is read from a
 #   damaged file: counts of items, lengths of strings and packets, sizes of
 #   frames, numbers of channels and sampling rates were taken as they came.
 LIBIAMF_COMMIT=67eaf127c78e4ca02f84c187a1511e731a459ad4
@@ -1856,15 +1857,10 @@ git -C libiamf checkout -f $LIBIAMF_COMMIT
 git -C libiamf clean -fdq
 git -C oar checkout -f $OAR_COMMIT
 patch -p1 -d $source_path/libiamf < $source_path/libiamf.patch
-# their headers, under the names libiamf looks for
-IAMF_CODECS=$build_path/libiamf/codecs
-mkdir -p $IAMF_CODECS/opus $IAMF_CODECS/fdk-aac $IAMF_CODECS/FLAC
-cp $source_path/opus/include/*.h $IAMF_CODECS/opus/
-cp $source_path/fdk-aac/libAACdec/include/*.h $source_path/fdk-aac/libSYS/include/*.h $IAMF_CODECS/fdk-aac/
-cp $source_path/flac/include/FLAC/*.h $IAMF_CODECS/FLAC/
+mkdir -p $build_path/libiamf
 cd $build_path/libiamf
 emcmake cmake $source_path/libiamf/bevara -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-fPIC -w" \
-    -DIAMF_SOURCE=$source_path/libiamf -DOAR_SOURCE=$source_path/oar "-DCODEC_INCLUDES=$IAMF_CODECS;$IAMF_CODECS/opus;$IAMF_CODECS/fdk-aac"
+    -DIAMF_SOURCE=$source_path/libiamf -DOAR_SOURCE=$source_path/oar
 emmake make "${MAKEFLAGS}"
 
 echo "Building mpeg-pcc-tmc13"
