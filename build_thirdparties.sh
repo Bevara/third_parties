@@ -1881,3 +1881,14 @@ wait
 cd $build_path/tmc13
 emar rcs libtmc13dec.a *.o
 perl -pi -e 's/St3__2/St3_BV/g' libtmc13dec.a
+
+echo "Building libde265 for the filter vpcc"
+# The same source as above, unmodified, compiled as libcdr is: with WebAssembly
+# exceptions, and linked to libcdr's copy of the C++ library (std::_BV, see there),
+# so that what it throws on a damaged video stays inside the module.
+mkdir -p $build_path/libde265-vpcc
+cd $build_path/libde265-vpcc
+emcmake cmake $source_path/libde265 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DENABLE_SDL=OFF -DENABLE_DECODER=OFF \
+    "-DCMAKE_CXX_FLAGS=-fPIC -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -fvisibility=hidden -DNDEBUG" -DCMAKE_C_FLAGS=-fPIC
+emmake make "${MAKEFLAGS}" de265
+perl -pi -e 's/St3__2/St3_BV/g' libde265/libde265.a
