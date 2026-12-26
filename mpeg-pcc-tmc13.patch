@@ -1,0 +1,640 @@
+diff --git a/bevara/TMC3Config.h b/bevara/TMC3Config.h
+new file mode 100644
+index 0000000..8d491e8
+--- /dev/null
++++ b/bevara/TMC3Config.h
+@@ -0,0 +1,2 @@
++#pragma once
++#define HAVE_GETRUSAGE 0
+diff --git a/bevara/assert.h b/bevara/assert.h
+new file mode 100644
+index 0000000..75d6d0d
+--- /dev/null
++++ b/bevara/assert.h
+@@ -0,0 +1,10 @@
++// The test model checks what it reads with assert(). A damaged file must be
++// refused, not stop the program nor go on: here a failed check is an exception.
++#undef assert
++#ifdef __cplusplus
++#  include <stdexcept>
++#  define assert(x) \
++    ((x) ? (void)0 : throw std::runtime_error("damaged file: " #x))
++#else
++#  define assert(x) ((void)0)
++#endif
+diff --git a/bevara/quiet.h b/bevara/quiet.h
+new file mode 100644
+index 0000000..4cc30d5
+--- /dev/null
++++ b/bevara/quiet.h
+@@ -0,0 +1,12 @@
++// The test model tells the size and the time of each slice on std::cout: this
++// sends it nowhere, and leaves the output streams out of the module.
++#include <iostream>
++struct Tmc3Silence {
++  template<class T>
++  Tmc3Silence& operator<<(const T&) { return *this; }
++  Tmc3Silence& operator<<(std::ostream& (*)(std::ostream&)) { return *this; }
++};
++namespace std {
++static Tmc3Silence tmc3_silence;
++}
++#define cout tmc3_silence
+diff --git a/tmc3/BitReader.h b/tmc3/BitReader.h
+index b5ffcc1..12aa5db 100755
+--- a/tmc3/BitReader.h
++++ b/tmc3/BitReader.h
+@@ -35,6 +35,8 @@
+ 
+ #pragma once
+ 
++#include <stdexcept>
++
+ #include <cstdint>
+ #include <cstdlib>
+ 
+@@ -107,6 +109,7 @@ private:
+   ForwardIt _bsEnd;
+   int _bitMask;
+   uint8_t _buffer;
++  int _missingBits = 0;
+ };
+ 
+ //============================================================================
+@@ -125,8 +128,12 @@ bool
+ BitReader<ForwardIt>::read()
+ {
+   if (_bitMask == 0) {
+-    if (_bs == _bsEnd)
++    if (_bs == _bsEnd) {
++      // flags that older streams lack read as zero, but no more than that
++      if (++_missingBits > 64)
++        throw std::runtime_error("damaged file: a header is cut");
+       return false;
++    }
+ 
+     _buffer = *_bs;
+     _bs++;
+@@ -181,7 +188,8 @@ BitReader<ForwardIt>::readUe()
+ {
+   int len = 0;
+   while (!read())
+-    len++;
++    if (++len > 32)
++      throw std::runtime_error("damaged file: a number is too long");
+ 
+   uint64_t value = (1ull << len) | readUn(len);
+   return value - 1;
+diff --git a/tmc3/OctreeNeighMap.h b/tmc3/OctreeNeighMap.h
+index 6610f11..e118c27 100755
+--- a/tmc3/OctreeNeighMap.h
++++ b/tmc3/OctreeNeighMap.h
+@@ -146,13 +146,16 @@ public:
+ 
+   void setChildOcc(int32_t x, int32_t y, int32_t z, uint8_t childOccupancy)
+   {
+-    _childOccupancy[getByteIndex(x, y, z)] = childOccupancy;
++    if (_childOccupancy)
++      _childOccupancy[getByteIndex(x, y, z)] = childOccupancy;
+   }
+ 
+   uint8_t getChildOcc(int32_t x, int32_t y, int32_t z) const
+   {
+-    uint8_t childOccupancy = _childOccupancy[getByteIndex(x, y, z)];
+-    return childOccupancy;
++    // NB: a file may do without it, yet have neighbours
++    if (!_childOccupancy)
++      return 0;
++    return _childOccupancy[getByteIndex(x, y, z)];
+   }
+ 
+ private:
+diff --git a/tmc3/RAHT.cpp b/tmc3/RAHT.cpp
+index 4aeba1e..451ff5f 100755
+--- a/tmc3/RAHT.cpp
++++ b/tmc3/RAHT.cpp
+@@ -568,6 +568,8 @@ intraDcPred(
+   FixedPoint div;
+   for (int i = 0; i < 8; i++, occupancy >>= 1) {
+     if (occupancy & 1) {
++      if (weightSum[i] < 0 || weightSum[i] > 63)
++        throw std::runtime_error("damaged file: weights of the prediction");
+       div.val = kDivisors[weightSum[i]];
+       for (int k = 0; k < numAttrs; k++) {
+         predBuf[k][i] *= div;
+diff --git a/tmc3/decoder.cpp b/tmc3/decoder.cpp
+index b1ce316..128c060 100755
+--- a/tmc3/decoder.cpp
++++ b/tmc3/decoder.cpp
+@@ -329,6 +329,8 @@ PCCTMC3Decoder3::decompress(
+   //  - this will activate the sps for GeometryBrick and AttrParamInventory
+   //  - after outputing the current frame, the output must be reinitialized
+   if (dectectFrameBoundary(buf)) {
++    if (!_gps)
++      throw std::runtime_error("damaged file: a cloud ends before it starts");
+     if (_gps->biPredictionEnabledFlag) {
+       storeCurrentCloudAsBRef();
+       outputGOFCurrentCloud(callback);
+@@ -596,6 +598,11 @@ PCCTMC3Decoder3::decodeGeometryBrick(const PayloadBuffer& buf)
+ 
+   int gbhSize, gbfSize;
+   _gbh = parseGbh(*_sps, *_gps, buf, &gbhSize, &gbfSize);
++  if (gbhSize + gbfSize > buf.size())
++    throw std::runtime_error("damaged file: a slice is cut");
++  // The first cloud alone is decoded here: nothing comes before it.
++  if (_gbh.interPredictionEnabledFlag)
++    throw std::runtime_error("the first cloud needs another one");
+   _prevSliceId = _sliceId;
+   _sliceId = _gbh.geom_slice_id;
+   _sliceOrigin = _gbh.geomBoxOrigin;
+@@ -603,7 +610,7 @@ PCCTMC3Decoder3::decodeGeometryBrick(const PayloadBuffer& buf)
+   if (_frameCtr == 0) {
+     _refFrameSph.setGlobalMotionEnabled(_gps->globalMotionEnabled);
+     biPredDecodeParams._refFrameSph2.setGlobalMotionEnabled(_gps->globalMotionEnabled);
+-  } else if (_firstSliceInFrame) {
++  } else if (_firstSliceInFrame && _gbh.interPredictionEnabledFlag) {
+     if (_gps->biPredictionEnabledFlag) {
+       if (_gps->biPredictionEnabledFlag == 2) {
+         processHierarchicalGOF();
+@@ -803,6 +810,9 @@ PCCTMC3Decoder3::decodeAttributeBrick(const PayloadBuffer& buf)
+   if (_gbh.entropy_continuation_flag)
+     assert(_gbh.prev_slice_id == _ctxtMemAttrSliceIds[abh.attr_sps_attr_idx]);
+ 
++  if (!_currentPointCloud.getPointCount())
++    throw std::runtime_error("damaged file: a slice without points");
++
+   // Ensure context arrays are allocated context arrays
+   // todo(df): move this to sps activation
+   _ctxtMemAttrSliceIds.resize(_sps->attributeSets.size());
+@@ -817,6 +827,8 @@ PCCTMC3Decoder3::decodeAttributeBrick(const PayloadBuffer& buf)
+   attrInterPredParams.frameDistance = 1;
+   attrInterPredParams.enableAttrInterPred =
+     attr_aps.attrInterPredictionEnabled && abh.enableAttrInterPred;
++  if (attrInterPredParams.enableAttrInterPred)
++    throw std::runtime_error("the first cloud needs another one");
+   
+   abh.attrInterPredSearchRange = attr_aps.attrInterPredSearchRange; 
+ 
+diff --git a/tmc3/entropychunk.h b/tmc3/entropychunk.h
+index 1bfc0a6..5f19bb1 100755
+--- a/tmc3/entropychunk.h
++++ b/tmc3/entropychunk.h
+@@ -265,6 +265,9 @@ public:
+ 
+   void reset(const uint8_t* buf, size_t len);
+ 
++  // More than what an arithmetic decoder reads ahead: the stream is cut.
++  static const int kMaxMissingBytes = 4096;
++
+   // Flush the current chunk and realign with the next stream in the input.
+   void nextStream();
+ 
+@@ -274,8 +277,10 @@ public:
+ private:
+   static const int kChunkSize = 256;
+ 
+-  // the limit of the buffer.  Used for error checking
++  // the limits of the buffer.  Used for error checking
++  const uint8_t* _start = nullptr;
+   const uint8_t* _end;
++  int _missingBytes = 0;
+ 
+   // state for the aec substream
+   int _aecBytesRemaining;
+@@ -295,7 +300,9 @@ private:
+ inline void
+ ChunkStreamReader::reset(const uint8_t* buf, size_t size)
+ {
++  _start = buf;
+   _end = buf + size;
++  _missingBytes = 0;
+   _aecBytesRemaining = 0;
+   _aecByte = nullptr;
+   _aecNextChunk = buf;
+@@ -318,8 +325,11 @@ ChunkStreamReader::readAecByte()
+   while (ptr < _end && !(chunk_num_ae_bytes = *ptr))
+     ptr += kChunkSize;
+ 
+-  if (ptr + chunk_num_ae_bytes >= _end)
++  if (ptr + chunk_num_ae_bytes >= _end) {
++    if (++_missingBytes > kMaxMissingBytes)
++      throw std::runtime_error("damaged file: a slice is cut");
+     return 0xff;
++  }
+   //throw std::runtime_error("aec buffer exceeded");
+ 
+   _aecNextChunk = ptr + kChunkSize;
+@@ -360,7 +370,7 @@ ChunkStreamReader::readBypassBit()
+   int chunkSize = kChunkSize;
+   chunkSize = std::max(0, std::min(int(_end - ptr), chunkSize));
+ 
+-  if (ptr + chunkSize - 1 >= _end)
++  if (chunkSize < chunk_num_ae_bytes + 2)
+     throw std::runtime_error("bypass buffer exceeded");
+ 
+   int chunk_bypass_num_flushed_bits = ptr[chunk_num_ae_bytes + 1] & 0x7;
+@@ -391,8 +401,12 @@ ChunkStreamReader::nextStream()
+   // NB: it is guaranteed that there is at least one AEC byte in the last
+   //     chunk of A (since the AEC data is flushed after the bypass).
+   assert(_bypassNextChunk <= _aecNextChunk);
++  if (_aecNextChunk - _start < kChunkSize || _aecNextChunk - _end >= kChunkSize)
++    throw std::runtime_error("damaged file: a slice is cut");
+   auto chunk = const_cast<uint8_t*>(_aecNextChunk) - kChunkSize;
+   auto chunkAecLen = *chunk;
++  if (chunk + 1 + chunkAecLen > _end)
++    throw std::runtime_error("damaged file: a slice is cut");
+ 
+   // If there is no bypass data in the final aec chunk of A, everything is
+   // already aligned:
+@@ -418,6 +432,8 @@ ChunkStreamReader::nextStream()
+   auto chunkEnd = std::min(chunk + kChunkSize, const_cast<uint8_t*>(_end));
+   auto chunkBp = chunk + chunkAecLen + 1;
+   auto padLen = _bypassByte - chunkBp + 1;
++  if (padLen < 0 || padLen > chunkEnd - chunkBp)
++    throw std::runtime_error("damaged file: a slice is cut");
+ 
+   std::move_backward(chunkBp, const_cast<uint8_t*>(_bypassByte) + 1, chunkEnd);
+ 
+diff --git a/tmc3/entropydirac.h b/tmc3/entropydirac.h
+index ac7a2d3..021e18d 100755
+--- a/tmc3/entropydirac.h
++++ b/tmc3/entropydirac.h
+@@ -296,6 +296,7 @@ namespace dirac {
+     {
+       _buffer = reinterpret_cast<const uint8_t*>(buffer);
+       _bufferLen = size;
++      _missingBytes = 0;
+     }
+ 
+     //------------------------------------------------------------------------
+@@ -412,8 +413,11 @@ namespace dirac {
+     static uint8_t readByteCallback(void* thisptr)
+     {
+       auto _this = reinterpret_cast<ArithmeticDecoder*>(thisptr);
+-      if (!_this->_bufferLen)
++      if (!_this->_bufferLen) {
++        if (++_this->_missingBytes > ChunkStreamReader::kMaxMissingBytes)
++          throw std::runtime_error("damaged file: a slice is cut");
+         return 0xff;
++      }
+       _this->_bufferLen--;
+       return *_this->_buffer++;
+     }
+@@ -437,6 +441,9 @@ namespace dirac {
+     // the length of the user supplied buffer
+     size_t _bufferLen;
+ 
++    // the number of bytes read past its end
++    int _missingBytes = 0;
++
+     // Controls entropy coding method for bypass bins
+     bool _cabac_bypass_stream_enabled_flag = false;
+ 
+diff --git a/tmc3/entropyutils.h b/tmc3/entropyutils.h
+index 8dae830..bec804b 100755
+--- a/tmc3/entropyutils.h
++++ b/tmc3/entropyutils.h
+@@ -35,6 +35,8 @@
+ 
+ #pragma once
+ 
++#include <stdexcept>
++
+ #include <algorithm>
+ #include <stddef.h>
+ 
+@@ -195,6 +197,8 @@ EntropyDecoderWrapper<Base>::decodeExpGolomb(
+   do {
+     l = decode(ctxPrefix);
+     if (l == 1) {
++      if (k >= 30)
++        throw std::runtime_error("damaged file: a number is too long");
+       symbol += (1 << k);
+       k++;
+     }
+@@ -226,6 +230,8 @@ EntropyDecoderWrapper<Base>::decodeExpGolomb(
+   do {
+     l = decode(ctxPrefix[std::min(maxPrefixIdx, k - k0)]);
+     if (l == 1) {
++      if (k >= 30)
++        throw std::runtime_error("damaged file: a number is too long");
+       symbol += (1 << k);
+       k++;
+     }
+diff --git a/tmc3/geometry_octree.cpp b/tmc3/geometry_octree.cpp
+index fbc8927..b41bda7 100755
+--- a/tmc3/geometry_octree.cpp
++++ b/tmc3/geometry_octree.cpp
+@@ -331,6 +331,8 @@ OctreePlanarBuffer::operator=(const OctreePlanarBuffer& rhs)
+ {
+   _buf = rhs._buf;
+   _col = rhs._col;
++  if (_buf.empty())
++    return *this;
+   // Afjust the column offsets to the new base address
+   auto oldBase = _col[0];
+   auto newBase = reinterpret_cast<Row*>(&_buf.front());
+@@ -354,6 +356,9 @@ OctreePlanarBuffer::resize(Vec3<int> numBufferRows)
+ 
+   // NB: based upon the expected max buffer size of 3*14k, just allocate the
+   //     maximum buffer size.
++  // NB: a position may lie outside of the node sizes that a damaged file
++  //     announces, hence all rows whatever their number.
++  numBufferRows = maskC + 1;
+   int size = numBufferRows[0] + numBufferRows[1] + numBufferRows[2];
+   _buf.clear();
+   _buf.reserve(rowSize * 3 * (maskC + 1));
+@@ -800,6 +805,9 @@ compensateZCoordinate(
+   }
+   minDelta = minDelta >> 1;
+ 
++  if (numLasers < 1)
++    throw std::runtime_error("damaged geometry: no laser");
++
+   int64_t pos[3];
+   int pointCount = pointCloud.getPointCount();
+   for (int i = 0; i < pointCount; i++) {
+@@ -818,8 +826,9 @@ compensateZCoordinate(
+     //find laser index
+     int theta32 = pos[2] * irsqrt(r2) >> 22;
+     auto end = thetaLaser + numLasers - 1;
+-    auto it = std::upper_bound(thetaLaser + 1, end, theta32);
+-    if (theta32 - *std::prev(it) <= *it - theta32)
++    auto it = numLasers > 1 ? std::upper_bound(thetaLaser + 1, end, theta32)
++                            : thetaLaser;
++    if (numLasers > 1 && theta32 - *std::prev(it) <= *it - theta32)
+       --it;
+     int laserIndex = std::distance(thetaLaser, it);
+ 
+@@ -855,6 +864,8 @@ compensateZCoordinate(
+ int
+ findLaser(pcc::point_t point, const int* thetaList, const int numTheta)
+ {
++  if (numTheta < 1)
++    throw std::runtime_error("damaged geometry: no laser");
+   if (numTheta == 1)
+     return 0;
+ 
+diff --git a/tmc3/geometry_octree_decoder.cpp b/tmc3/geometry_octree_decoder.cpp
+index e529c1c..6d77922 100755
+--- a/tmc3/geometry_octree_decoder.cpp
++++ b/tmc3/geometry_octree_decoder.cpp
+@@ -224,6 +224,7 @@ public:
+     const int* zLaser,
+     const int* thetaLaser,
+     int numLasers,
++    size_t maxPoints,
+     OutputIt outputPoints);
+ 
+   int decodeThetaRes(int prevThetaRes);
+@@ -1109,6 +1110,8 @@ GeometryOctreeDecoder::decodePointPositionAngular(
+   int resLaser = decodeThetaRes(enableInter ? _prevLaserInterIndexResidual[nodeLaserIdx]
+     : _prevLaserIndexResidual[nodeLaserIdx]);
+   int laserIdx = predLaserIdx + resLaser;
++  if (laserIdx < 0 || laserIdx >= _phiBuffer.size())
++    throw std::runtime_error("damaged geometry: no such laser");
+ 
+   if (_angularExtension)
+     if (enableInter)
+@@ -1351,6 +1354,7 @@ GeometryOctreeDecoder::decodeDirectPosition(
+   const int* zLaser,
+   const int* thetaLaser,
+   int numLasers,
++  size_t maxPoints,
+   OutputIt outputPoints)
+ {
+   int numPoints = 1;
+@@ -1371,6 +1375,9 @@ GeometryOctreeDecoder::decodeDirectPosition(
+   if (predMode == DirectMode::kAllPointSame)
+     numPredFramePoints = 1;
+ 
++  if (numDuplicatePoints < 0 || size_t(numPoints) + numDuplicatePoints > maxPoints)
++    throw std::runtime_error("damaged geometry: too many points");
++
+   // nodeSizeLog2Rem indicates the number of bits left to decode
+   // the first bit may be inferred from the planar information
+   Vec3<int32_t> deltaPlanar{0, 0, 0};
+@@ -1786,6 +1793,8 @@ decodeGeometryOctree(
+     // a new entropy stream starts one level after the context state is saved.
+     // restore the saved state and flush the arithmetic decoder
+     if (depth > maxDepth - 1 - gbh.geom_stream_cnt_minus1) {
++      if (!savedState)
++        throw std::runtime_error("damaged geometry: number of streams");
+       decoder = *savedState;
+       arithmeticDecoder.flushAndRestart();
+     }
+@@ -2021,7 +2030,10 @@ decodeGeometryOctree(
+             gps.geom_angular_mode_enabled_flag, idcmSize, idcmShiftBits,
+             posQuantBitMasks, node0, planar, pointPredictorWorld,
+             angularOrigin, zLaser, thetaLaser, numLasers,
+-            &pointCloud[processedPointCount]);
++            pointCloud.getPointCount() - processedPointCount,
++            processedPointCount < pointCloud.getPointCount()
++              ? &pointCloud[processedPointCount]
++              : nullptr);
+ 
+           // calculating the number of points coded by IDCM for determining eligibility of planar mode
+           if (checkPlanarEligibilityBasedOnOctreeDepth)
+@@ -2129,6 +2141,10 @@ decodeGeometryOctree(
+ 
+           point = invQuantPosition(node0.qp, posQuantBitMasks, point);
+ 
++          if (
++            numPoints < 0
++            || numPoints > pointCloud.getPointCount() - processedPointCount)
++            throw std::runtime_error("damaged geometry: too many points");
+           for (int i = 0; i < numPoints; ++i)
+             pointCloud[processedPointCount++] = point;
+ 
+diff --git a/tmc3/geometry_predictive_decoder.cpp b/tmc3/geometry_predictive_decoder.cpp
+index e773698..69369b1 100644
+--- a/tmc3/geometry_predictive_decoder.cpp
++++ b/tmc3/geometry_predictive_decoder.cpp
+@@ -72,7 +72,8 @@ public:
+    * @returns the number of points decoded.
+    */
+   int decodeTree(
+-    Vec3<int32_t>* outA, Vec3<int32_t>* outB, PredGeomPredictor& refFrameSph, PredGeomPredictor& refFrameSph2);
++    Vec3<int32_t>* outA, Vec3<int32_t>* outB, PredGeomPredictor& refFrameSph, PredGeomPredictor& refFrameSph2,
++    int maxPoints);
+ 
+   const PredGeomContexts& getCtx() const { return *this; }
+ 
+@@ -495,7 +496,8 @@ PredGeomDecoder::decodeResidual(int mode, int multiplier, int rPred, int* azimut
+ 
+ int
+ PredGeomDecoder::decodeTree(
+-  Vec3<int32_t>* outA, Vec3<int32_t>* outB, PredGeomPredictor& refFrameSph, PredGeomPredictor& refFrameSph2)
++  Vec3<int32_t>* outA, Vec3<int32_t>* outB, PredGeomPredictor& refFrameSph, PredGeomPredictor& refFrameSph2,
++  int maxPoints)
+ {
+   QuantizerGeom quantizer(_sliceQp);
+   int nodesUntilQpOffset = 0;
+@@ -529,6 +531,8 @@ PredGeomDecoder::decodeTree(
+ 
+     // allocate point in traversal order (depth first)
+     auto curNodeIdx = nodeCount++;
++    if (curNodeIdx >= maxPoints)
++      throw std::runtime_error("damaged geometry: too many points");
+     _nodeIdxToParentIdx[curNodeIdx] = parentNodeIdx;
+ 
+     int numDuplicatePoints = 0;
+@@ -568,6 +572,8 @@ PredGeomDecoder::decodeTree(
+         return _nodeIdxToParentIdx[idx];
+       });
+ 
++      if (int(mode) > 1 && !predicter.isValid(mode))
++        throw std::runtime_error("damaged geometry: no such predictor");
+       pred = predicter.predict(outA, mode, _geom_angular_mode_enabled_flag);
+ 
+       if (_azimuth_scaling_enabled_flag && predIdx > 0) {
+@@ -584,7 +590,7 @@ PredGeomDecoder::decodeTree(
+       }
+     } else {
+       const auto prevPos = outA[prevNodeIdx];
+-      const auto parentPos = outA[_nodeIdxToParentIdx[curNodeIdx]];
++      const auto parentPos = outA[std::max(0, parentNodeIdx)];
+       auto& refFrame = refDirFlag ? refFrameSph2 : refFrameSph;
+       auto& frameMoving = refDirFlag ? frameMovingState2 : frameMovingState;
+       
+@@ -592,7 +598,7 @@ PredGeomDecoder::decodeTree(
+         refFrame.getInterPred(prevPos[1], prevPos[2], refNodeIdx);
+       assert(interPred.first);
+       pred = interPred.second;
+-      if (refNodeIdx > 1 && frameMoving) {
++      if (refNodeIdx > 1 && frameMoving && parentNodeIdx >= 0) {
+         const auto deltaPhi = pred[1] - parentPos[1];
+         pred[1] = parentPos[1];
+         if (
+@@ -676,6 +682,8 @@ PredGeomDecoder::decodeTree(
+     }
+ 
+     // copy duplicate point output
++    if (numDuplicatePoints < 0 || numDuplicatePoints > maxPoints - nodeCount)
++      throw std::runtime_error("damaged geometry: too many points");
+     for (int i = 0; i < numDuplicatePoints; i++, nodeCount++) {
+       outA[nodeCount] = outA[curNodeIdx];
+       outB[nodeCount] = outB[curNodeIdx];
+@@ -701,7 +709,7 @@ PredGeomDecoder::decode(
+   PredGeomPredictor& refFrameSph2)
+ {
+   if (_azimuth_scaling_enabled_flag && _maxPredIdx > kPTEMaxPredictorIndex)
+-    std::runtime_error("gps.predgeom_max_pred_index is out of bound");
++    throw std::runtime_error("gps.predgeom_max_pred_index is out of bound");
+ 
+   _nodeIdxToParentIdx.resize(numPoints);
+ 
+@@ -718,7 +726,8 @@ PredGeomDecoder::decode(
+ 
+   int32_t pointCount = 0;
+   do {
+-    auto numSubtreePoints = decodeTree(reconA, outputPoints, refFrameSph, refFrameSph2);
++    auto numSubtreePoints = decodeTree(
++      reconA, outputPoints, refFrameSph, refFrameSph2, numPoints - pointCount);
+     outputPoints += numSubtreePoints;
+     reconA += numSubtreePoints;
+     pointCount += numSubtreePoints;
+diff --git a/tmc3/geometry_trisoup_decoder.cpp b/tmc3/geometry_trisoup_decoder.cpp
+index ba86855..532a710 100755
+--- a/tmc3/geometry_trisoup_decoder.cpp
++++ b/tmc3/geometry_trisoup_decoder.cpp
+@@ -139,6 +139,8 @@ decodeGeometryTrisoup(
+   decodeGeometryOctree(
+     gps, gbh, 0, pointCloud, ctxtMemOctree, arithmeticDecoder, &nodes,
+     refFrame, predPointCloud2, minimum_position);
++  if (!nodes.size())
++    throw std::runtime_error("damaged geometry: no node");
+ 
+   int blockWidth = 1 << gbh.trisoupNodeSizeLog2(gps);
+   const int maxVertexPrecisionLog2 = gbh.trisoup_vertex_quantization_bits ? gbh.trisoup_vertex_quantization_bits : gbh.trisoupNodeSizeLog2(gps);
+@@ -1115,6 +1117,11 @@ void decodeTrisoupVerticesSub(
+   uint8_t _BufferOBUFleaves[CtxMapDynamicOBUF::kLeafBufferSize * (1 << CtxMapDynamicOBUF::kLeafDepth)];
+   memset(_BufferOBUFleaves, 0, sizeof(uint8_t) * CtxMapDynamicOBUF::kLeafBufferSize * (1 << CtxMapDynamicOBUF::kLeafDepth));
+   int _OBUFleafNumber = 0;
++  if (
++    gbh.num_unique_segments_minus1 < 0
++    || gbh.num_unique_segments_minus1 >= neighbNodes.size()
++    || neighbNodes.size() > edgePattern.size())
++    throw std::runtime_error("damaged geometry: number of edges");
+ 
+   for (int i = 0; i <= gbh.num_unique_segments_minus1; i++) {
+     // reduced neighbour contexts
+diff --git a/tmc3/geometry_trisoup_encoder.cpp b/tmc3/geometry_trisoup_encoder.cpp
+index 7576822..3ff3929 100755
+--- a/tmc3/geometry_trisoup_encoder.cpp
++++ b/tmc3/geometry_trisoup_encoder.cpp
+@@ -706,6 +706,8 @@ void processTrisoupVertices(
+ 
+   // Sort the list and find unique segments.
+   std::vector<TrisoupSegment> uniqueSegments;
++  if (segments.empty())
++    throw std::runtime_error("damaged geometry: no node");
+   uniqueSegments.push_back(segments[0]);
+   segmentsPerNode[segments[0].index].uniqueIndex = 0;
+   for (int i = 1; i < segments.size(); i++) {
+@@ -721,10 +723,15 @@ void processTrisoupVertices(
+     }
+   }
+ 
++  if (segind.size() < uniqueSegments.size())
++    throw std::runtime_error("damaged geometry: edges are missing");
++
+   // Get vertex for each unique segment that intersects the surface.
+   int vertexCount = 0;
+   for (int i = 0; i < uniqueSegments.size(); i++) {
+     if (segind[i]) {  // intersects the surface
++      if (vertexCount >= vertices.size())
++        throw std::runtime_error("damaged geometry: vertices are missing");
+       uniqueSegments[i].vertex = vertices[vertexCount++];
+     } else {  // does not intersect the surface
+       uniqueSegments[i].vertex = -1;
+diff --git a/tmc3/io_hls.cpp b/tmc3/io_hls.cpp
+index 3ed7f14..b577fb3 100755
+--- a/tmc3/io_hls.cpp
++++ b/tmc3/io_hls.cpp
+@@ -839,6 +839,11 @@ parseGps(const PayloadBuffer& buf)
+ 
+     int geom_angular_num_lidar_lasers_minus1;
+     bs.readUe(&geom_angular_num_lidar_lasers_minus1);
++    // each laser takes two bits at least
++    if (
++      geom_angular_num_lidar_lasers_minus1 < 0
++      || geom_angular_num_lidar_lasers_minus1 >= 4 * buf.size())
++      throw std::runtime_error("damaged file: number of lasers");
+     gps.angularTheta.resize(geom_angular_num_lidar_lasers_minus1 + 1);
+     gps.angularZ.resize(geom_angular_num_lidar_lasers_minus1 + 1);
+     gps.angularNumPhiPerTurn.resize(geom_angular_num_lidar_lasers_minus1 + 1);
+@@ -1747,6 +1752,12 @@ parseGbf(
+   GeometryBrickFooter gbf;
+   assert(buf.type == PayloadType::kGeometryBrick);
+ 
++  size_t footerSize = 3;
++  if (gps.octree_point_count_list_present_flag)
++    footerSize += size_t(gbh.tree_depth_minus1()) * 3;
++  if (footerSize > buf.size())
++    throw std::runtime_error("damaged file: a slice is cut");
++
+   // todo(df): this would be simpler to parse if it were written in reverse
+   auto bufStart = buf.end() - 3; /* geom_num_points_minus1 */
+   if (gps.octree_point_count_list_present_flag)
+diff --git a/tmc3/ringbuf.h b/tmc3/ringbuf.h
+index 13276c9..80794d2 100755
+--- a/tmc3/ringbuf.h
++++ b/tmc3/ringbuf.h
+@@ -39,6 +39,7 @@
+ #include <cstdint>
+ #include <iterator>
+ #include <memory>
++#include <stdexcept>
+ #include <type_traits>
+ 
+ namespace pcc {
+@@ -342,6 +343,8 @@ public:
+   template<class... Args>
+   void emplace_back(Args&&... args)
+   {
++    if (size() >= capacity())
++      throw std::runtime_error("damaged geometry: too many nodes");
+     new (&*wr_it_) T(args...);
+     ++wr_it_;
+   }

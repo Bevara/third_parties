@@ -1849,3 +1849,35 @@ cd $build_path/libiamf
 emcmake cmake $source_path/libiamf/bevara -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-fPIC -w" \
     -DIAMF_SOURCE=$source_path/libiamf -DOAR_SOURCE=$source_path/oar "-DCODEC_INCLUDES=$IAMF_CODECS;$IAMF_CODECS/opus;$IAMF_CODECS/fdk-aac"
 emmake make "${MAKEFLAGS}"
+
+echo "Building mpeg-pcc-tmc13"
+# MPEG's test model of G-PCC (ISO/IEC 23090-9), point clouds, BSD-3-Clause: its
+# decoder only, without the program around it. Compiled as libcdr is, above,
+# whose copy of the C++ library it is linked to (std::_BV, see there): it throws.
+# The two encoder files hold templates that the decoder uses.
+# mpeg-pcc-tmc13.patch:
+# - adds bevara/, that silences its messages and turns its assert() into
+#   exceptions, so that a damaged file is refused;
+# - bounds what was taken from the file as it came: numbers of points, nodes,
+#   edges, lasers and streams, lengths of codes, sizes of slices, and what is
+#   read past the end of the data;
+# - refuses a first cloud that is predicted from another one.
+git -C $source_path/mpeg-pcc-tmc13 checkout -f HEAD
+git -C $source_path/mpeg-pcc-tmc13 clean -fdq
+patch -p1 -d $source_path/mpeg-pcc-tmc13 < $source_path/mpeg-pcc-tmc13.patch
+mkdir -p $build_path/tmc13
+cd $source_path/mpeg-pcc-tmc13
+rm -f $build_path/tmc13/*.o $build_path/tmc13/*.a
+TMC13_FLAGS="-fPIC -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -fvisibility=hidden -fvisibility-inlines-hidden -DNDEBUG -O2 -w \
+  -Ibevara -I. -Itmc3 -Idependencies/nanoflann"
+for f in AttributeCommon AttributeDecoder DualLutCoder FixedPoint OctreeNeighMap RAHT attribute_raw_decoder coordinate_conversion decoder \
+         entropydirac frame geometry_intra_pred geometry_octree geometry_octree_decoder geometry_octree_encoder geometry_predictive_decoder \
+         geometry_trisoup_decoder geometry_trisoup_encoder io_hls io_tlv misc motionWip osspecific pointset_processing quantization tables; do
+  while [ $(jobs -r | wc -l) -ge ${TMC13_JOBS:-6} ]; do sleep 0.2; done
+  em++ -c -std=c++14 $TMC13_FLAGS -include bevara/quiet.h tmc3/$f.cpp -o $build_path/tmc13/$f.o &
+done
+emcc -c $TMC13_FLAGS dependencies/schroedinger/schroarith.c -o $build_path/tmc13/schroarith.o &
+wait
+cd $build_path/tmc13
+emar rcs libtmc13dec.a *.o
+perl -pi -e 's/St3__2/St3_BV/g' libtmc13dec.a
