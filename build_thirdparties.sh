@@ -1760,7 +1760,7 @@ echo "Building hdf5"
 # - deflate through emscripten's zlib; szip through libaec, built above, which
 #   the definitions and the include path below are enough to turn on;
 # - every allocation goes through h5_malloc, h5_calloc and h5_realloc, which the
-#   scigrid filter defines: the sizes come from the file, and a damaged file
+#   libhdf5 filter defines: the sizes come from the file, and a damaged file
 #   asks for gigabytes;
 # - hdf5.patch leaves out, with H5_NO_HARD_CONVERSIONS, the conversions between
 #   numbers that have a general form besides: a quarter of the module. It
