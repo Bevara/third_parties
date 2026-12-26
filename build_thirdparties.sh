@@ -1904,3 +1904,48 @@ emcmake cmake $source_path/libde265 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LI
     "-DCMAKE_CXX_FLAGS=-fPIC -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -fvisibility=hidden -DNDEBUG" -DCMAKE_C_FLAGS=-fPIC
 emmake make "${MAKEFLAGS}" de265
 perl -pi -e 's/St3__2/St3_BV/g' libde265/libde265.a
+
+echo "Building web-ifc"
+# Building models of IFC (ISO 16739), MPL-2.0, with manifold (Apache-2.0) that it
+# cuts openings with, and header-only libraries: its CMakeLists.txt pins them all
+# and downloads them. The repository weighs half a gigabyte: only its C++ is
+# taken. Compiled as libcdr is, above, whose copy of the C++ library it is linked
+# to (std::_BV, see there): it throws. One thread.
+# web-ifc.patch:
+# - geometry/depth.h: a file whose elements refer to themselves loses one product
+#   instead of the stack;
+# - a point too far away has a cell all the same;
+# - the hook that lets a page replace the boolean engine is left out: a side
+#   module has no JavaScript of its own.
+WEB_IFC=44429747f6d4037c481681b0e3ed94b712f8e9fb
+if [ ! -d $source_path/web-ifc ]; then
+  git init -q $source_path/web-ifc
+  git -C $source_path/web-ifc remote add origin https://github.com/ThatOpen/engine_web-ifc
+  git -C $source_path/web-ifc sparse-checkout set src/cpp
+fi
+git -C $source_path/web-ifc fetch -q --depth 1 --filter=blob:none origin $WEB_IFC
+git -C $source_path/web-ifc checkout -q -f $WEB_IFC
+git -C $source_path/web-ifc clean -fdq
+patch -p1 -d $source_path/web-ifc < $source_path/web-ifc.patch
+mkdir -p $build_path/web-ifc
+cd $build_path/web-ifc
+emcmake cmake $source_path/web-ifc/src/cpp -DCMAKE_BUILD_TYPE=Release
+rm -f *.o libwebifc.a
+WEB_IFC_DEPS=$build_path/web-ifc/_deps
+WEB_IFC_FLAGS="-std=c++20 -O2 -fPIC -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -msimd128 -DNDEBUG -DMANIFOLD_PAR=-1 -w \
+  -fvisibility=hidden -fvisibility-inlines-hidden -isystem $source_path/../libcdr/include -I$source_path/web-ifc/src/cpp \
+  -I$WEB_IFC_DEPS/glm-src -I$WEB_IFC_DEPS/glm-src/glm -I$WEB_IFC_DEPS/tinynurbs-src/include -I$WEB_IFC_DEPS/fastfloat-src/include \
+  -I$WEB_IFC_DEPS/cdt-src/CDT/include -I$WEB_IFC_DEPS/earcut-src/include -I$WEB_IFC_DEPS/spdlog-src/include -I$WEB_IFC_DEPS/stduuid-src/include \
+  -I$WEB_IFC_DEPS/unordered_dense-src/include -I$WEB_IFC_DEPS/manifold-src/include -I$WEB_IFC_DEPS/manifold-build/include"
+for f in $(cd $source_path/web-ifc/src/cpp/web-ifc && find . -name '*.cpp' | sed 's|^\./||' | sort); do
+  while [ $(jobs -r | wc -l) -ge ${WEB_IFC_JOBS:-6} ]; do sleep 0.2; done
+  em++ -c $WEB_IFC_FLAGS $source_path/web-ifc/src/cpp/web-ifc/$f -o $(echo ${f%.cpp} | tr / _).o &
+done
+for f in boolean3 boolean_result constructors csg_tree edge_op execution_impl face_op impl manifold minkowski polygon properties quickhull \
+         sdf smoothing sort subdivision tree2d; do
+  while [ $(jobs -r | wc -l) -ge ${WEB_IFC_JOBS:-6} ]; do sleep 0.2; done
+  em++ -c $WEB_IFC_FLAGS $WEB_IFC_DEPS/manifold-src/src/$f.cpp -o m_$f.o &
+done
+wait
+emar rcs libwebifc.a *.o
+perl -pi -e 's/St3__2/St3_BV/g' libwebifc.a

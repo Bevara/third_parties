@@ -1,0 +1,315 @@
+diff --git a/src/cpp/web-ifc/geometry/IfcGeometryLoader.cpp b/src/cpp/web-ifc/geometry/IfcGeometryLoader.cpp
+index 8eefa5f..c617f1e 100644
+--- a/src/cpp/web-ifc/geometry/IfcGeometryLoader.cpp
++++ b/src/cpp/web-ifc/geometry/IfcGeometryLoader.cpp
+@@ -5,6 +5,7 @@
+ #include <spdlog/spdlog.h>
+ #include <iomanip>
+ #include "IfcGeometryLoader.h"
++#include "depth.h"
+ #include "operations/curve-utils.h"
+ #include "operations/geometryutils.h"
+ #include "operations/boolean-utils/eps.h"
+@@ -23,6 +24,7 @@ namespace webifc::geometry
+ 
+   IfcCrossSections IfcGeometryLoader::GetCrossSections2D(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetCrossSections2D({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+     IfcCrossSections sections;
+@@ -189,6 +191,7 @@ namespace webifc::geometry
+ 
+   IfcCrossSections IfcGeometryLoader::GetCrossSections3D(uint32_t expressID, bool scaled, glm::dmat4 coordination) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetCrossSections3D({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+     IfcCrossSections sections;
+@@ -503,6 +506,7 @@ namespace webifc::geometry
+ 
+   IfcAlignment IfcGeometryLoader::GetAlignment(uint32_t expressID, IfcAlignment alignment, glm::dmat4 transform, uint32_t sourceExpressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetAlignment({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+ 
+@@ -665,6 +669,7 @@ namespace webifc::geometry
+ 
+   IfcCurve IfcGeometryLoader::GetAlignmentCurve(uint32_t expressID, uint32_t parentExpressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetAlignmentCurve({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+ 
+@@ -958,6 +963,7 @@ namespace webifc::geometry
+ 
+   std::optional<glm::dvec4> IfcGeometryLoader::GetColor(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetColor({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+     switch (lineType)
+@@ -1295,6 +1301,7 @@ namespace webifc::geometry
+ 
+   IfcCurve IfcGeometryLoader::GetLoop(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetLoop({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+ 
+@@ -1424,6 +1431,7 @@ namespace webifc::geometry
+ 
+   IfcCurve IfcGeometryLoader::GetOrientedEdge(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetOrientedEdge({})]", expressID);
+     _loader.MoveToArgumentOffset(expressID, 3);
+     std::string_view orientValue = _loader.GetStringArgument();
+@@ -1461,6 +1469,7 @@ namespace webifc::geometry
+ 
+   IfcCurve IfcGeometryLoader::GetEdge(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetEdge({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+ 
+@@ -1519,6 +1528,7 @@ namespace webifc::geometry
+ 
+   IfcTrimmingSelect IfcGeometryLoader::GetTrimSelect(uint32_t DIM, std::vector<uint32_t> &tapeOffsets) const
+   {
++    const Depth depth;
+     IfcTrimmingSelect ts;
+ 
+     for (size_t i = 0; i < tapeOffsets.size(); i++)
+@@ -1741,6 +1751,7 @@ namespace webifc::geometry
+ 
+   IfcCurve IfcGeometryLoader::GetCurve(uint32_t expressID, uint8_t dimensions, bool edge) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetCurve({})]", expressID);
+     IfcCurve curve;
+     ComputeCurveParams params;
+@@ -1849,6 +1860,7 @@ namespace webifc::geometry
+   // model's plane angle unit (ISO 10303-42 composite_curve parameterization).
+   bool IfcGeometryLoader::GetCompositeSegmentParameterSpan(uint32_t curveID, uint8_t dimensions, size_t pointCount, double &span) const
+   {
++    const Depth depth;
+     const auto type = _loader.GetLineType(curveID);
+     if (type == schema::IFCPOLYLINE)
+     {
+@@ -1903,6 +1915,7 @@ namespace webifc::geometry
+   // when a segment has no known parameterization.
+   bool IfcGeometryLoader::GetCompositeCurveParameters(uint32_t expressID, uint8_t dimensions, IfcCurve &curve, std::vector<double> &parameters) const
+   {
++    const Depth depth;
+     _loader.MoveToArgumentOffset(expressID, 0);
+     const auto segments = _loader.GetSetArgument();
+     std::vector<uint32_t> segmentIDs;
+@@ -1939,6 +1952,7 @@ namespace webifc::geometry
+   IfcCurve IfcGeometryLoader::GetCurveWithParameters(uint32_t expressID, uint8_t dimensions,
+       std::optional<double> start, std::optional<double> end) const
+   {
++    const Depth depth;
+     if (!start && !end) return GetCurve(expressID, dimensions);
+     const auto type = _loader.GetLineType(expressID);
+     IfcCurve result;
+@@ -2012,11 +2026,13 @@ namespace webifc::geometry
+ 
+   void IfcGeometryLoader::ComputeCurve(uint32_t expressID, IfcCurve &curve, const ComputeCurveParams& params) const
+   {
++    const Depth depth;
+     ComputeCurve(expressID, curve, params, _loader.GetLineType(expressID));
+   }
+ 
+   void IfcGeometryLoader::ComputeCurve(uint32_t expressID, IfcCurve &curve, const ComputeCurveParams& params, uint32_t lineType) const
+   {
++    const Depth depth;
+     spdlog::debug("[ComputeCurve({})]", expressID);
+     switch (lineType)
+     {
+@@ -3485,6 +3501,7 @@ namespace webifc::geometry
+ 
+   IfcProfile IfcGeometryLoader::GetProfile(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetProfile({})]", expressID);
+     auto profile = GetProfileByLine(expressID);
+ 
+@@ -3525,6 +3542,7 @@ namespace webifc::geometry
+ 
+   IfcProfile IfcGeometryLoader::GetProfileByLine(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetProfileByLine({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+     switch (lineType)
+@@ -4084,6 +4102,7 @@ namespace webifc::geometry
+ 
+   IfcProfile IfcGeometryLoader::GetProfile3D(uint32_t expressID) const
+   {
++    const Depth depth;
+     spdlog::debug("[GetProfile3D({})]", expressID);
+     auto lineType = _loader.GetLineType(expressID);
+     switch (lineType)
+@@ -4139,6 +4158,7 @@ namespace webifc::geometry
+ 
+   glm::dmat3 IfcGeometryLoader::GetAxis2Placement2D(uint32_t expressID) const
+   {
++    const Depth depth;
+     // TODO: Bad solution
+     if (expressID < 1)
+     {
+@@ -4265,6 +4285,7 @@ namespace webifc::geometry
+ 
+   glm::dmat4 IfcGeometryLoader::GetLocalPlacement(uint32_t expressID, [[maybe_unused]] glm::dvec3 vector) const
+   {
++    const Depth depth;
+     if (_activePlacements.size() >= 512 || !_activePlacements.insert(expressID).second)
+     {
+       spdlog::error("[GetLocalPlacement()] Cyclic or excessively deep placement {}", expressID);
+diff --git a/src/cpp/web-ifc/geometry/IfcGeometryProcessor.cpp b/src/cpp/web-ifc/geometry/IfcGeometryProcessor.cpp
+index 889bfd6..bca731a 100644
+--- a/src/cpp/web-ifc/geometry/IfcGeometryProcessor.cpp
++++ b/src/cpp/web-ifc/geometry/IfcGeometryProcessor.cpp
+@@ -13,6 +13,7 @@
+ #endif
+ 
+ #include "IfcGeometryProcessor.h"
++#include "depth.h"
+ 
+ // Enable the N-ary DIFFERENCE flatten optimization for the coplanar-cut
+ // pattern (model 1092: naked -47%, non-manifold -63%). Gated internally to all-
+@@ -31,7 +32,7 @@
+ #include <map>
+ #include <tuple>
+ 
+-#ifdef __EMSCRIPTEN__
++#ifdef WEB_IFC_MORPH_HOOK
+ #include <emscripten.h>
+ EM_JS(int, morph_bool_present, (), { return typeof globalThis.__morphBool === 'function' ? 1 : 0; });
+ EM_JS(void, morph_reserve_stat, (int kind), {
+@@ -77,7 +78,7 @@ namespace webifc::geometry
+     }
+ }
+ 
+-#ifdef __EMSCRIPTEN__
++#ifdef WEB_IFC_MORPH_HOOK
+ #include <emscripten.h>
+ // ---- external boolean hook (hook.py) ---------------------------------------------------------------------------
+ // Returns the number of result indices (>= 0) and keeps the result in globalThis.__morphBoolLast, or < 0:
+@@ -132,7 +133,7 @@ namespace webifc::geometry
+     // true + out = the hook's result; false = no hook or it failed (caller falls back to fuzzybools)
+     static bool MorphBool(const IfcGeometry &A, const IfcGeometry &B, bool isUnion, IfcGeometry &out)
+     {
+-#ifdef __EMSCRIPTEN__
++#ifdef WEB_IFC_MORPH_HOOK
+         std::vector<double> ap(A.numPoints * 3), bp(B.numPoints * 3);
+         std::vector<uint32_t> ai(A.numFaces * 3), bi(B.numFaces * 3);
+         for (uint32_t i = 0; i < A.numPoints; i++) { glm::dvec3 p = A.GetPoint(i); ap[3 * i] = p.x; ap[3 * i + 1] = p.y; ap[3 * i + 2] = p.z; }
+@@ -247,6 +248,7 @@ namespace webifc::geometry
+ 
+     std::optional<glm::dvec4> IfcGeometryProcessor::GetStyleItemFromExpressId(uint32_t expressID)
+     {
++    const Depth depth;
+         std::optional<glm::dvec4> styledItemColor;
+         auto &styledItems = _cache.GetStyledItems();
+         auto &relMaterials = _cache.GetRelMaterials();
+@@ -389,6 +391,7 @@ namespace webifc::geometry
+ 
+     IfcComposedMesh IfcGeometryProcessor::GetMeshUncached(uint32_t expressID, uint32_t lineType)
+     {
++    const Depth depth;
+         spdlog::debug("[GetMesh({})]", expressID);
+         auto &relVoids = _cache.GetRelVoids();
+ 
+@@ -1853,6 +1856,7 @@ namespace webifc::geometry
+ 
+     IfcSurface IfcGeometryProcessor::GetSurface(uint32_t expressID)
+     {
++    const Depth depth;
+         spdlog::debug("[GetSurface({})]", expressID);
+         auto lineType = _loader.GetLineType(expressID);
+ 
+@@ -2533,6 +2537,7 @@ namespace webifc::geometry
+ 
+     IfcGeometry IfcGeometryProcessor::GetBrep(uint32_t expressID)
+     {
++    const Depth depth;
+         spdlog::debug("[GetBrep({})]", expressID);
+         auto lineType = _loader.GetLineType(expressID);
+         switch (lineType)
+@@ -2563,6 +2568,7 @@ namespace webifc::geometry
+ 
+     void IfcGeometryProcessor::AddFaceToGeometry(uint32_t expressID, IfcGeometry &geometry)
+     {
++    const Depth depth;
+         spdlog::debug("[AddFaceToGeometry({})]", expressID);
+         auto lineType = _loader.GetLineType(expressID);
+ 
+@@ -2935,7 +2941,7 @@ namespace webifc::geometry
+     IfcGeometry booleanManager::BoolProcess(const std::vector<IfcGeometry> &firstGeoms, std::vector<IfcGeometry> &secondGeoms, std::string op, IfcGeometrySettings _settings)
+     {
+         IfcGeometry web = BoolProcessChain(firstGeoms, secondGeoms, op, _settings, false);   // web-ifc, untouched
+-#ifdef __EMSCRIPTEN__
++#ifdef WEB_IFC_MORPH_HOOK
+         if (op == "INTERSECTION" || !morph_bool_present()) return web;
+         morph_reserve_stat(0);                                    // chainsChecked
+         size_t nWeb = MorphNakedEdges(web);
+diff --git a/src/cpp/web-ifc/geometry/depth.h b/src/cpp/web-ifc/geometry/depth.h
+new file mode 100644
+index 0000000..aeb1b94
+--- /dev/null
++++ b/src/cpp/web-ifc/geometry/depth.h
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++#pragma once
++
++#include <stdexcept>
++
++namespace webifc::geometry
++{
++	// How deep the functions that follow references may go. An element of a damaged
++	// file can refer to itself: without this the stack runs out, and with it the
++	// whole program; with it, one product is left out.
++	struct Depth
++	{
++		static constexpr int MOST = 200;
++		static inline int now = 0;
++		Depth()
++		{
++			if (now >= MOST)
++				throw std::runtime_error("references too deep");
++			now++;
++		}
++		~Depth() { now--; }
++		Depth(const Depth &) = delete;
++		Depth &operator=(const Depth &) = delete;
++	};
++}
+diff --git a/src/cpp/web-ifc/geometry/operations/boolean-utils/shared-position.h b/src/cpp/web-ifc/geometry/operations/boolean-utils/shared-position.h
+index feba078..ab9642c 100644
+--- a/src/cpp/web-ifc/geometry/operations/boolean-utils/shared-position.h
++++ b/src/cpp/web-ifc/geometry/operations/boolean-utils/shared-position.h
+@@ -873,12 +873,13 @@ namespace fuzzybools
+             // 1. Compute the grid cell for the query point
+             const double cellSize = toleranceVectorEquality;   // same tolerance you already use for ==
+ 
++            // (a point that is too far away for a cell of its own shares the last one)
++            auto cell = [&](double v) {
++                v = std::floor(v / cellSize);
++                return v > -9e18 && v < 9e18 ? static_cast<int64_t>(v) : v > 0 ? int64_t(9e18) : -int64_t(9e18);
++            };
+             auto getKey = [&](const Vec3& p) -> std::tuple<int64_t, int64_t, int64_t> {
+-                return {
+-                    static_cast<int64_t>(std::floor(p.x / cellSize)),
+-                    static_cast<int64_t>(std::floor(p.y / cellSize)),
+-                    static_cast<int64_t>(std::floor(p.z / cellSize))
+-                };
++                return { cell(p.x), cell(p.y), cell(p.z) };
+                 };
+ 
+             const auto centerKey = getKey(newPoint);
