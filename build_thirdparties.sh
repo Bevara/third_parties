@@ -139,6 +139,27 @@ embuilder build libc libc++ libc++abi zlib --pic
 # emmake make "${MAKEFLAGS}"
 # emar d libavutil/libavutil.a tx_double.o tx_int32.o tx_float.o
 
+# echo "Building ffmpeg-vc1"
+# mkdir -p $build_path/ffmpeg-vc1
+# cd $build_path/ffmpeg-vc1
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=vc1 --enable-decoder=wmv3 --extra-cflags="-fvisibility=hidden"
+# emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o tx_float.o
+
+# echo "Building ffmpeg-msmpeg4"
+# mkdir -p $build_path/ffmpeg-msmpeg4
+# cd $build_path/ffmpeg-msmpeg4
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=wmv1 --enable-decoder=wmv2 --enable-decoder=msmpeg4v1 --enable-decoder=msmpeg4v2 --enable-decoder=msmpeg4v3 --extra-cflags="-fvisibility=hidden"
+# emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o tx_float.o
+
+# echo "Building ffmpeg-wmapro"
+# mkdir -p $build_path/ffmpeg-wmapro
+# cd $build_path/ffmpeg-wmapro
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=wmapro --enable-decoder=wmalossless --enable-decoder=wmavoice --extra-cflags="-fvisibility=hidden"
+# emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o
+
 # ffmpeg-h264.patch: H264_DEPTHS_8_10 leaves out the depths of 9, 12 and 14 bits, which
 # make a third of the decoder. Hidden, the functions that nothing calls leave the module.
 # echo "Building ffmpeg-h264"
