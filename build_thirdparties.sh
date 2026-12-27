@@ -131,6 +131,14 @@ embuilder build libc libc++ libc++abi zlib --pic
 # emmake make "${MAKEFLAGS}"
 # emar d libavutil/libavutil.a tx_double.o tx_int32.o
 
+# The transforms, 17 MB that these lossless decoders do not use, are taken out of the archive.
+# echo "Building ffmpeg-truehd"
+# mkdir -p $build_path/ffmpeg-truehd
+# cd $build_path/ffmpeg-truehd
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=mlp --enable-decoder=truehd --extra-cflags="-fvisibility=hidden"
+# emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o tx_float.o
+
 # ffmpeg-h264.patch: H264_DEPTHS_8_10 leaves out the depths of 9, 12 and 14 bits, which
 # make a third of the decoder. Hidden, the functions that nothing calls leave the module.
 # echo "Building ffmpeg-h264"
