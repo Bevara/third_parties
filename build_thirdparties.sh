@@ -102,8 +102,9 @@ embuilder build libc libc++ libc++abi zlib --pic
 # echo "Building ffmpeg-h26x"
 # mkdir -p $build_path/ffmpeg-h26x
 # cd $build_path/ffmpeg-h26x
-# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-stripping --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --enable-decoder=h261 --enable-decoder=h263 --enable-decoder=h263i --enable-decoder=h263p
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=h261 --enable-decoder=h263 --enable-decoder=h263i --enable-decoder=h263p --enable-decoder=flv --extra-cflags="-fvisibility=hidden"
 # emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o tx_float.o
 
 # echo "Building ffmpeg-vc2"
 # note: needs the dirac_decoder_select fix in ffmpeg.patch - diracdsp takes its
@@ -173,8 +174,9 @@ embuilder build libc libc++ libc++abi zlib --pic
 # echo "Building ffmpeg-ffv1"
 # mkdir -p $build_path/ffmpeg-ffv1
 # cd $build_path/ffmpeg-ffv1
-# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-stripping --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --enable-decoder=ffv1
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=ffv1 --extra-cflags="-fvisibility=hidden"
 # emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o tx_float.o
 
 # echo "Building ffmpeg-dmx"
 # mkdir -p $build_path/ffmpeg-dmx
@@ -1548,11 +1550,16 @@ echo "Building basis_universal"
 # that the module imports none of the C++ runtime's exception machinery,
 # which the solvers do not export; the transcoder uses neither. NDEBUG
 # drops its assert()s, whose __assert_fail no solver exports either.
+# The filter only asks for pixels (RGBA32 and RGBA half floats): the tables that
+# rewrite a texture for each kind of graphics card, near half of the module, are
+# left out. BC7 and ASTC textures are still read, these switches are for writing.
 mkdir -p $build_path/basis_universal
 cd $build_path/basis_universal
 BU=$source_path/basis_universal
 em++ -c -fPIC ${EMCCFLAGS:--O2} -std=c++17 -fno-exceptions -fno-rtti -DNDEBUG -DBASISD_SUPPORT_KTX2=1 \
-     -DBASISD_SUPPORT_KTX2_ZSTD=1 -I$BU/zstd $BU/transcoder/basisu_transcoder.cpp -o basisu_transcoder.o
+     -DBASISD_SUPPORT_KTX2_ZSTD=1 -DBASISD_SUPPORT_DXT1=0 -DBASISD_SUPPORT_DXT5A=0 -DBASISD_SUPPORT_BC7_MODE5=0 \
+     -DBASISD_SUPPORT_PVRTC1=0 -DBASISD_SUPPORT_PVRTC2=0 -DBASISD_SUPPORT_ETC2_EAC_A8=0 -DBASISD_SUPPORT_ETC2_EAC_RG11=0 \
+     -DBASISD_SUPPORT_ASTC=0 -DBASISD_SUPPORT_ATC=0 -DBASISD_SUPPORT_FXT1=0 -I$BU/zstd $BU/transcoder/basisu_transcoder.cpp -o basisu_transcoder.o
 emcc -c -fPIC ${EMCCFLAGS:--O2} -DNDEBUG $BU/zstd/zstddeclib.c -o zstddeclib.o
 emar rcs libbasisu_transcoder.a basisu_transcoder.o zstddeclib.o
 
