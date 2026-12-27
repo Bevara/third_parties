@@ -328,3 +328,6 @@
 [submodule "libear"]
 	path = libear
 	url = https://github.com/ebu/libear
+[submodule "thorvg"]
+	path = thorvg
+	url = https://github.com/thorvg/thorvg.git

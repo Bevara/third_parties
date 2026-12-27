@@ -1980,3 +1980,34 @@ for lib in adm ear; do
   emmake make $lib "${MAKEFLAGS}"
   perl -pi -e 's/St3__2/St3_BV/g' src/lib$lib.a
 done
+
+echo "Building thorvg"
+# ThorVG (MIT): the Lottie loader, with those of PNG and JPEG for the pictures in
+# an animation, and the software renderer. No GPU engine, SVG, font or video
+# loader, thread, file access nor Lottie expression (they need a JavaScript
+# interpreter). It uses neither exceptions nor type information.
+# thorvg.patch: files older than Lottie 4.4.18 (colours from 0 to 255, paths
+# closed by their shape), and an index that a damaged base64 picture made negative.
+git -C $source_path/thorvg apply --check ../thorvg.patch 2>/dev/null && git -C $source_path/thorvg apply ../thorvg.patch
+mkdir -p $build_path/thorvg
+cd $build_path/thorvg
+rm -f *.o libthorvg.a
+cat > config.h <<'EOF'
+#pragma once
+#define THORVG_VERSION_STRING "1.1.4"
+#define THORVG_CPU_ENGINE_SUPPORT 1
+#define THORVG_LOTTIE_LOADER_SUPPORT 1
+#define THORVG_PNG_LOADER_SUPPORT 1
+#define THORVG_JPG_LOADER_SUPPORT 1
+EOF
+TVG=$source_path/thorvg/src
+TVG_FLAGS="-std=c++14 -O2 -fPIC -DNDEBUG -fno-exceptions -fno-rtti -fno-math-errno -fvisibility=hidden -w -DTVG_STATIC -I. -I$source_path/thorvg/inc"
+for d in common renderer renderer/cpu_engine modules modules/lottie modules/raw modules/png/static modules/jpg/static; do
+  TVG_FLAGS="$TVG_FLAGS -I$TVG/$d"
+done
+for f in $TVG/common/*.cpp $TVG/renderer/*.cpp $TVG/renderer/cpu_engine/*.cpp $TVG/modules/{lottie,raw,png/static,jpg/static}/*.cpp; do
+  while [ $(jobs -r | wc -l) -ge 6 ]; do sleep 0.2; done
+  em++ -c $TVG_FLAGS "$f" &
+done
+wait
+emar rcs libthorvg.a *.o

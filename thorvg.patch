@@ -1,0 +1,124 @@
+diff --git a/src/common/tvgCompressor.cpp b/src/common/tvgCompressor.cpp
+index f781f8ff..61601ef9 100644
+--- a/src/common/tvgCompressor.cpp
++++ b/src/common/tvgCompressor.cpp
+@@ -59,16 +59,16 @@ size_t b64Decode(const char* encoded, const size_t len, char** decoded)
+             continue;
+         }
+ 
+-        auto value1 = B64_INDEX[(size_t)encoded[0]];
+-        auto value2 = B64_INDEX[(size_t)encoded[1]];
++        auto value1 = B64_INDEX[(uint8_t)encoded[0]];
++        auto value2 = B64_INDEX[(uint8_t)encoded[1]];
+         output[idx++] = (value1 << 2) + ((value2 & 0x30) >> 4);
+ 
+         if (!encoded[2] || encoded[3] < 0 || encoded[2] == '=' || encoded[2] == '.') break;
+-        auto value3 = B64_INDEX[(size_t)encoded[2]];
++        auto value3 = B64_INDEX[(uint8_t)encoded[2]];
+         output[idx++] = ((value2 & 0x0f) << 4) + ((value3 & 0x3c) >> 2);
+ 
+         if (!encoded[3] || encoded[3] < 0 || encoded[3] == '=' || encoded[3] == '.') break;
+-        auto value4 = B64_INDEX[(size_t)encoded[3]];
++        auto value4 = B64_INDEX[(uint8_t)encoded[3]];
+         output[idx++] = ((value3 & 0x03) << 6) + value4;
+         encoded += 4;
+     }
+diff --git a/src/modules/lottie/tvgLottieParser.cpp b/src/modules/lottie/tvgLottieParser.cpp
+index 9c10ed4e..b17a8334 100644
+--- a/src/modules/lottie/tvgLottieParser.cpp
++++ b/src/modules/lottie/tvgLottieParser.cpp
+@@ -144,7 +144,7 @@ bool LottieParser::getValue(TextDocument& doc)
+ bool LottieParser::getValue(PathSet& path)
+ {
+     Array<Point> outs, ins, pts;
+-    bool closed = false;
++    bool closed = closedPath;
+ 
+     /* The shape object could be wrapped by a array
+        if its part of the keyframe object */
+@@ -326,9 +326,20 @@ bool LottieParser::getValue(RGB32& color)
+         if (!nextArrayValue()) return false;
+     }
+ 
+-    color.r = remap255<int32_t>(getFloat());
+-    color.g = remap255<int32_t>(getFloat());
+-    color.b = remap255<int32_t>(getFloat());
++    auto r = getFloat();
++    auto g = getFloat();
++    auto b = getFloat();
++
++    //before the version 4.1.9, colors went from 0 to 255
++    if (r > 1.01f || g > 1.01f || b > 1.01f) {
++        r /= 255.0f;
++        g /= 255.0f;
++        b /= 255.0f;
++    }
++
++    color.r = remap255<int32_t>(r);
++    color.g = remap255<int32_t>(g);
++    color.b = remap255<int32_t>(b);
+ 
+     while (nextArrayValue()) getFloat(); //drop
+ 
+@@ -692,12 +703,15 @@ LottiePath* LottieParser::parsePath()
+ {
+     auto path = new LottiePath;
+ 
++    closedPath = false;
+     while (auto key = nextObjectKey()) {
+         if (parseCommon(path, key)) continue;
++        else if (KEY_AS("closed")) closedPath = getBool();  //before the version 4.4.18
+         else if (KEY_AS("ks")) getPathSet(path, path->pathset);
+         else if (parseDirection(path, key)) continue;
+         else skip();
+     }
++    closedPath = false;
+     return path;
+ }
+ 
+@@ -1349,15 +1363,18 @@ void LottieParser::getLayerSize(float& val)
+ LottieMask* LottieParser::parseMask()
+ {
+     auto mask = new LottieMask;
++    closedPath = false;
+     enterObject();
+     while (auto key = nextObjectKey()) {
+         if (KEY_AS("inv")) mask->inverse = getBool();
+         else if (KEY_AS("mode")) mask->method = getMaskMethod(mask->inverse);
++        else if (KEY_AS("cl")) closedPath = getBool();  //before the version 4.4.18
+         else if (KEY_AS("pt")) getPathSet(nullptr, mask->pathset);
+         else if (KEY_AS("o")) parseProperty(mask->opacity);
+         else if (KEY_AS("x")) parseProperty(mask->expand);
+         else skip();
+     }
++    closedPath = false;
+     return mask;
+ }
+ 
+diff --git a/src/modules/lottie/tvgLottieParser.h b/src/modules/lottie/tvgLottieParser.h
+index b7bd916e..a886b7ef 100644
+--- a/src/modules/lottie/tvgLottieParser.h
++++ b/src/modules/lottie/tvgLottieParser.h
+@@ -49,6 +49,7 @@ public:
+     const char* dirName = nullptr;       //base resource directory
+     char* slots = nullptr;
+     bool expressions = false;            //support expressions?
++    bool closedPath = false;             //whether a path that does not say it is closed
+ 
+ private:
+     RGB32 getColor(const char *str);
+diff --git a/src/modules/png/static/tvgLodePng.cpp b/src/modules/png/static/tvgLodePng.cpp
+index ab505f89..b366bc38 100644
+--- a/src/modules/png/static/tvgLodePng.cpp
++++ b/src/modules/png/static/tvgLodePng.cpp
+@@ -2191,6 +2191,10 @@ unsigned lodepng_inspect(unsigned* w, unsigned* h, LodePNGState* state, const un
+     /*read the values given in the header*/
+     width = lodepng_read32bitInt(&in[16]);
+     height = lodepng_read32bitInt(&in[20]);
++    /*no more than 64 million pixels: a damaged header may ask for any size*/
++    if (height && width > (1u << 26) / height) {
++        CERROR_RETURN_ERROR(state->error, 92);
++    }
+     /*TODO: remove the undocumented feature that allows to give null pointers to width or height*/
+     if (w) *w = width;
+     if (h) *h = height;
