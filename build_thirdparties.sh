@@ -761,7 +761,8 @@ cd $source_path/jbig2dec
 [ -f configure ] || LIBTOOLIZE=$(command -v libtoolize || command -v glibtoolize) autoreconf -fi
 mkdir -p $build_path/jbig2dec
 cd $build_path/jbig2dec
-emconfigure $source_path/jbig2dec/configure --enable-static --disable-shared --without-libpng CFLAGS="-fPIC"
+# -DNDEBUG: no solver exports what assert() calls
+emconfigure $source_path/jbig2dec/configure --enable-static --disable-shared --without-libpng CFLAGS="-fPIC -O3 -DNDEBUG -fvisibility=hidden"
 emmake make "${MAKEFLAGS}" libjbig2dec.la
 
 echo "Building jxrlib"
@@ -1364,7 +1365,7 @@ echo "Building the SILK SDK"
 # The Makefile builds in-tree; CFLAGS has to carry the include paths because
 # overriding it drops the ones the Makefile sets.
 cd $source_path/silk-v3-decoder/silk
-emmake make lib "${MAKEFLAGS}" CC=emcc AR=emar RANLIB=emranlib CFLAGS="-fPIC -O3 -DNDEBUG -Iinterface -Isrc -Itest"
+emmake make lib "${MAKEFLAGS}" CC=emcc AR=emar RANLIB=emranlib CFLAGS="-fPIC -O3 -DNDEBUG -fvisibility=hidden -Iinterface -Isrc -Itest"
 
 echo "Building iSAC"
 # Vendored sources, see isac/README.Bevara.md for the WebRTC revision and why
@@ -1390,9 +1391,14 @@ cd $build_path/dcadec
 emmake make "${MAKEFLAGS}" -f $source_path/dcadec/Makefile CC=emcc AR=emar CFLAGS="-std=gnu99 -fPIC -O3 -DNDEBUG" lib
 
 echo "Building monkeys-audio"
+# monkeys-audio.patch: a damaged frame returns an error instead of raising an
+# exception, which a side module cannot catch, and the header and the entropy
+# decoder no longer read or allocate out of bounds.
+cd $source_path/monkeys-audio
+git apply --check ../monkeys-audio.patch 2>/dev/null && git apply ../monkeys-audio.patch
 mkdir -p $build_path/monkeys-audio
 cd $build_path/monkeys-audio
-emcmake cmake $source_path/monkeys-audio -DBUILD_SHARED_LIBS=OFF -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" $CMAKE_BUILD_TYPE
+emcmake cmake $source_path/monkeys-audio -DBUILD_SHARED_LIBS=OFF -DCMAKE_C_FLAGS="-fPIC -fvisibility=hidden" -DCMAKE_CXX_FLAGS="-fPIC -fvisibility=hidden" $CMAKE_BUILD_TYPE
 emmake make "${MAKEFLAGS}"
 
 

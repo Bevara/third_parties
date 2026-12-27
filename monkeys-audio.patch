@@ -1,0 +1,264 @@
+diff --git a/src/MACLib/APEDecompress.cpp b/src/MACLib/APEDecompress.cpp
+index 79dbbb5..0878688 100644
+--- a/src/MACLib/APEDecompress.cpp
++++ b/src/MACLib/APEDecompress.cpp
+@@ -230,7 +230,6 @@ void CAPEDecompress::DecodeBlocksToFrameBuffer(int nBlocks)
+     // decode the samples
+     int nBlocksProcessed = 0;
+ 
+-    try
+     {
+         if (m_wfeInput.nChannels == 2)
+         {
+@@ -239,7 +238,7 @@ void CAPEDecompress::DecodeBlocksToFrameBuffer(int nBlocks)
+             {
+                 for (nBlocksProcessed = 0; nBlocksProcessed < nBlocks; nBlocksProcessed++)
+                 {
+-                    m_Prepare.Unprepare(0, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC);
++                    if (m_Prepare.Unprepare(0, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC)) goto damaged;
+                     m_cbFrameBuffer.UpdateAfterDirectWrite(m_nBlockAlign);
+                 }
+             }
+@@ -248,7 +247,7 @@ void CAPEDecompress::DecodeBlocksToFrameBuffer(int nBlocks)
+                 for (nBlocksProcessed = 0; nBlocksProcessed < nBlocks; nBlocksProcessed++)
+                 {
+                     int X = m_spNewPredictorX->DecompressValue(m_spUnBitArray->DecodeValueRange(m_BitArrayStateX));
+-                    m_Prepare.Unprepare(X, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC);
++                    if (m_Prepare.Unprepare(X, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC)) goto damaged;
+                     m_cbFrameBuffer.UpdateAfterDirectWrite(m_nBlockAlign);
+                 }
+             }    
+@@ -264,7 +263,7 @@ void CAPEDecompress::DecodeBlocksToFrameBuffer(int nBlocks)
+                         int X = m_spNewPredictorX->DecompressValue(nX, Y);
+                         m_nLastX = X;
+ 
+-                        m_Prepare.Unprepare(X, Y, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC);
++                        if (m_Prepare.Unprepare(X, Y, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC)) goto damaged;
+                         m_cbFrameBuffer.UpdateAfterDirectWrite(m_nBlockAlign);
+                     }
+                 }
+@@ -275,7 +274,7 @@ void CAPEDecompress::DecodeBlocksToFrameBuffer(int nBlocks)
+                         int X = m_spNewPredictorX->DecompressValue(m_spUnBitArray->DecodeValueRange(m_BitArrayStateX));
+                         int Y = m_spNewPredictorY->DecompressValue(m_spUnBitArray->DecodeValueRange(m_BitArrayStateY));
+                         
+-                        m_Prepare.Unprepare(X, Y, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC);
++                        if (m_Prepare.Unprepare(X, Y, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC)) goto damaged;
+                         m_cbFrameBuffer.UpdateAfterDirectWrite(m_nBlockAlign);
+                     }
+                 }
+@@ -287,7 +286,7 @@ void CAPEDecompress::DecodeBlocksToFrameBuffer(int nBlocks)
+             {
+                 for (nBlocksProcessed = 0; nBlocksProcessed < nBlocks; nBlocksProcessed++)
+                 {
+-                    m_Prepare.Unprepare(0, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC);
++                    if (m_Prepare.Unprepare(0, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC)) goto damaged;
+                     m_cbFrameBuffer.UpdateAfterDirectWrite(m_nBlockAlign);
+                 }
+             }
+@@ -296,16 +295,17 @@ void CAPEDecompress::DecodeBlocksToFrameBuffer(int nBlocks)
+                 for (nBlocksProcessed = 0; nBlocksProcessed < nBlocks; nBlocksProcessed++)
+                 {
+                     int X = m_spNewPredictorX->DecompressValue(m_spUnBitArray->DecodeValueRange(m_BitArrayStateX));
+-                    m_Prepare.Unprepare(X, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC);
++                    if (m_Prepare.Unprepare(X, 0, &m_wfeInput, m_cbFrameBuffer.GetDirectWritePointer(), &m_nCRC)) goto damaged;
+                     m_cbFrameBuffer.UpdateAfterDirectWrite(m_nBlockAlign);
+                 }
+             }
+         }
+     }
+-    catch(...)
+-    {
+-        m_bErrorDecodingCurrentFrame = TRUE;
+-    }
++    m_nCurrentFrameBufferBlock += nBlocks;
++    return;
++
++damaged:
++    m_bErrorDecodingCurrentFrame = TRUE;
+ 
+     m_nCurrentFrameBufferBlock += nBlocks;
+ }
+@@ -360,7 +360,7 @@ Seek to the proper frame (if necessary) and do any alignment of the bit array
+ *****************************************************************************************/
+ int CAPEDecompress::SeekToFrame(int nFrameIndex)
+ {
+-    int nSeekRemainder = (GetInfo(APE_INFO_SEEK_BYTE, nFrameIndex) - GetInfo(APE_INFO_SEEK_BYTE, 0)) % 4;
++    int nSeekRemainder = (GetInfo(APE_INFO_SEEK_BYTE, nFrameIndex) - GetInfo(APE_INFO_SEEK_BYTE, 0)) & 3;
+     return m_spUnBitArray->FillAndResetBitArray(GetInfo(APE_INFO_SEEK_BYTE, nFrameIndex) - nSeekRemainder, nSeekRemainder * 8);
+ }
+ 
+diff --git a/src/MACLib/APEHeader.cpp b/src/MACLib/APEHeader.cpp
+index 8950fb0..2cfa14a 100644
+--- a/src/MACLib/APEHeader.cpp
++++ b/src/MACLib/APEHeader.cpp
+@@ -173,6 +173,19 @@ void swap_ape_header_old(APE_HEADER_OLD *header)
+ 
+ #endif
+ 
++static BOOL CheckInfo(const APE_FILE_INFO * pInfo)
++{
++    const int nSize = pInfo->nAPETotalBytes;
++    if ((pInfo->nSeekTableElements <= 0) || (pInfo->nSeekTableElements > (nSize / 4))) return FALSE;
++    if ((pInfo->nTotalFrames <= 0) || (pInfo->nTotalFrames > pInfo->nSeekTableElements)) return FALSE;
++    if ((pInfo->nBlocksPerFrame <= 0) || (pInfo->nBlocksPerFrame > (1 << 21))) return FALSE;
++    if ((pInfo->nFinalFrameBlocks <= 0) || (pInfo->nFinalFrameBlocks > pInfo->nBlocksPerFrame)) return FALSE;
++    if ((double(pInfo->nTotalFrames) * double(pInfo->nBlocksPerFrame)) > double(0x7FFFFFFF)) return FALSE;
++    if ((pInfo->nWAVHeaderBytes < 0) || (pInfo->nWAVHeaderBytes > nSize)) return FALSE;
++    if ((pInfo->nBitsPerSample != 8) && (pInfo->nBitsPerSample != 16) && (pInfo->nBitsPerSample != 24)) return FALSE;
++    return ((pInfo->nChannels == 1) || (pInfo->nChannels == 2)) ? TRUE : FALSE;
++}
++
+ int CAPEHeader::AnalyzeCurrent(APE_FILE_INFO * pInfo)
+ {
+     // variable declares
+@@ -218,8 +231,11 @@ int CAPEHeader::AnalyzeCurrent(APE_FILE_INFO * pInfo)
+     pInfo->nDecompressedBitrate = (pInfo->nBlockAlign * pInfo->nSampleRate * 8) / 1000;
+     pInfo->nSeekTableElements    = pInfo->spAPEDescriptor->nSeekTableBytes / 4;
+ 
++    // what a damaged header could make the decoder allocate or read out of bounds
++    if (!CheckInfo(pInfo)) { return ERROR_UNDEFINED; }
++
+     // get the seek tables (really no reason to get the whole thing if there's extra)
+-    pInfo->spSeekByteTable.Assign(new uint32 [pInfo->nSeekTableElements], TRUE);
++    pInfo->spSeekByteTable.Assign(new uint32 [pInfo->nSeekTableElements](), TRUE);
+     if (pInfo->spSeekByteTable == NULL) { return ERROR_UNDEFINED; }
+ 
+     m_pIO->Read((unsigned char *) pInfo->spSeekByteTable.GetPtr(), 4 * pInfo->nSeekTableElements, &nBytesRead);
+@@ -252,7 +268,7 @@ int CAPEHeader::AnalyzeOld(APE_FILE_INFO * pInfo)
+     unsigned int nBytesRead = 0;
+ 
+     // read the MAC header from the file
+-    APE_HEADER_OLD APEHeader;
++    APE_HEADER_OLD APEHeader; memset(&APEHeader, 0, sizeof(APEHeader));
+     m_pIO->Seek(pInfo->nJunkHeaderBytes, FILE_BEGIN);
+     m_pIO->Read((unsigned char *) &APEHeader, sizeof(APEHeader), &nBytesRead);
+     swap_ape_header_old(&APEHeader);
+@@ -299,6 +315,9 @@ int CAPEHeader::AnalyzeOld(APE_FILE_INFO * pInfo)
+     pInfo->nAverageBitrate        = (pInfo->nLengthMS <= 0) ? 0 : int((double(pInfo->nAPETotalBytes) * double(8)) / double(pInfo->nLengthMS));
+     pInfo->nDecompressedBitrate = (pInfo->nBlockAlign * pInfo->nSampleRate * 8) / 1000;
+ 
++    // what a damaged header could make the decoder allocate or read out of bounds
++    if (!CheckInfo(pInfo)) { return ERROR_UNDEFINED; }
++
+     // get the wave header
+     if (!(APEHeader.nFormatFlags & MAC_FORMAT_FLAG_CREATE_WAV_HEADER))
+     {
+@@ -308,7 +327,7 @@ int CAPEHeader::AnalyzeOld(APE_FILE_INFO * pInfo)
+     }
+ 
+     // get the seek tables (really no reason to get the whole thing if there's extra)
+-    pInfo->spSeekByteTable.Assign(new uint32 [pInfo->nSeekTableElements], TRUE);
++    pInfo->spSeekByteTable.Assign(new uint32 [pInfo->nSeekTableElements](), TRUE);
+     if (pInfo->spSeekByteTable == NULL) { return ERROR_UNDEFINED; }
+ 
+     m_pIO->Read((unsigned char *) pInfo->spSeekByteTable.GetPtr(), 4 * pInfo->nSeekTableElements, &nBytesRead);
+diff --git a/src/MACLib/Prepare.cpp b/src/MACLib/Prepare.cpp
+index 58b7ab7..3e85b5e 100644
+--- a/src/MACLib/Prepare.cpp
++++ b/src/MACLib/Prepare.cpp
+@@ -235,7 +235,7 @@ int CPrepare::Prepare(const unsigned char * pRawData, int nBytes, const WAVEFORM
+     return ERROR_SUCCESS;
+ }
+ 
+-void CPrepare::Unprepare(int X, int Y, const WAVEFORMATEX * pWaveFormatEx, unsigned char * pOutput, unsigned int * pCRC)
++int CPrepare::Unprepare(int X, int Y, const WAVEFORMATEX * pWaveFormatEx, unsigned char * pOutput, unsigned int * pCRC)
+ {
+     #define CALCULATE_CRC_BYTE    *pCRC = (*pCRC >> 8) ^ CRC32_TABLE[(*pCRC & 0xFF) ^ *pOutput++];
+     // decompress and convert from (x,y) -> (l,r)
+@@ -252,7 +252,7 @@ void CPrepare::Unprepare(int X, int Y, const WAVEFORMATEX * pWaveFormatEx, unsig
+             // error check (for overflows)
+             if ((nR < -32768) || (nR > 32767) || (nL < -32768) || (nL > 32767))
+             {
+-                throw(-1);
++                return -1;
+             }
+ 
+ //            *(int16 *) pOutput = (int16) nR;
+@@ -343,6 +343,8 @@ void CPrepare::Unprepare(int X, int Y, const WAVEFORMATEX * pWaveFormatEx, unsig
+             CALCULATE_CRC_BYTE
+         }
+     }
++
++    return 0;
+ }
+ 
+ #ifdef BACKWARDS_COMPATIBILITY
+diff --git a/src/MACLib/Prepare.h b/src/MACLib/Prepare.h
+index 87860f9..4f3c67d 100644
+--- a/src/MACLib/Prepare.h
++++ b/src/MACLib/Prepare.h
+@@ -25,7 +25,7 @@ class CPrepare
+ public:
+ 
+     int Prepare(const unsigned char * pRawData, int nBytes, const WAVEFORMATEX * pWaveFormatEx, int * pOutputX, int * pOutputY, unsigned int * pCRC, int * pSpecialCodes, int * pPeakLevel);
+-    void Unprepare(int X, int Y, const WAVEFORMATEX * pWaveFormatEx, unsigned char * pOutput, unsigned int * pCRC);
++    int Unprepare(int X, int Y, const WAVEFORMATEX * pWaveFormatEx, unsigned char * pOutput, unsigned int * pCRC);
+ 
+ 
+ #ifdef BACKWARDS_COMPATIBILITY
+diff --git a/src/MACLib/UnBitArray.cpp b/src/MACLib/UnBitArray.cpp
+index 772a5d6..6000942 100644
+--- a/src/MACLib/UnBitArray.cpp
++++ b/src/MACLib/UnBitArray.cpp
+@@ -117,7 +117,7 @@ int CUnBitArray::DecodeValueRange(UNBIT_ARRAY_STATE & BitArrayState)
+             int nRangeTotal = RangeDecodeFast(RANGE_OVERFLOW_SHIFT);
+             
+             // lookup the symbol (must be a faster way than this)
+-            while ((unsigned int)nRangeTotal >= RANGE_TOTAL_2[nOverflow + 1]) { nOverflow++; }
++            while ((nOverflow < (MODEL_ELEMENTS - 1)) && ((unsigned int)nRangeTotal >= RANGE_TOTAL_2[nOverflow + 1])) { nOverflow++; }
+             
+             // update
+             m_RangeCoderInfo.low -= m_RangeCoderInfo.range * RANGE_TOTAL_2[nOverflow];
+@@ -198,7 +198,7 @@ int CUnBitArray::DecodeValueRange(UNBIT_ARRAY_STATE & BitArrayState)
+         
+         // lookup the symbol (must be a faster way than this)
+         int nOverflow = 0;
+-        while ((unsigned int)nRangeTotal >= RANGE_TOTAL_1[nOverflow + 1]) { nOverflow++; }
++        while ((nOverflow < (MODEL_ELEMENTS - 1)) && ((unsigned int)nRangeTotal >= RANGE_TOTAL_1[nOverflow + 1])) { nOverflow++; }
+         
+         // update
+         m_RangeCoderInfo.low -= m_RangeCoderInfo.range * RANGE_TOTAL_1[nOverflow];
+@@ -238,7 +238,7 @@ int CUnBitArray::DecodeValueRange(UNBIT_ARRAY_STATE & BitArrayState)
+     // update k
+     if (BitArrayState.nKSum < K_SUM_MIN_BOUNDARY[BitArrayState.k]) 
+         BitArrayState.k--;
+-    else if (BitArrayState.nKSum >= K_SUM_MIN_BOUNDARY[BitArrayState.k + 1]) 
++    else if ((BitArrayState.k < 27) && (BitArrayState.nKSum >= K_SUM_MIN_BOUNDARY[BitArrayState.k + 1])) 
+         BitArrayState.k++;
+ 
+     // output the value (converted to signed)
+diff --git a/src/MACLib/UnBitArrayBase.cpp b/src/MACLib/UnBitArrayBase.cpp
+index 320162e..ca1d29a 100644
+--- a/src/MACLib/UnBitArrayBase.cpp
++++ b/src/MACLib/UnBitArrayBase.cpp
+@@ -124,7 +124,7 @@ int CUnBitArrayBase::CreateHelper(CIO * pIO, int nBytes, int nVersion)
+     m_nCurrentBitIndex = 0;
+     
+     // create the bitarray
+-    m_pBitArray = new uint32 [m_nElements];
++    m_pBitArray = new uint32 [m_nElements]();
+     
+     return (m_pBitArray != NULL) ? 0 : ERROR_INSUFFICIENT_MEMORY;
+ }
+diff --git a/src/Shared/RollBuffer.h b/src/Shared/RollBuffer.h
+index 4f1b6a0..09d9c33 100644
+--- a/src/Shared/RollBuffer.h
++++ b/src/Shared/RollBuffer.h
+@@ -38,7 +38,7 @@ public:
+ 
+     void Roll()
+     {
+-        memcpy(&m_pData[0], &m_pCurrent[-m_nHistoryElements], m_nHistoryElements * sizeof(TYPE));
++        memmove(&m_pData[0], &m_pCurrent[-m_nHistoryElements], m_nHistoryElements * sizeof(TYPE));
+         m_pCurrent = &m_pData[m_nHistoryElements];
+     }
+ 
+@@ -90,7 +90,7 @@ public:
+ 
+     void Roll()
+     {
+-        memcpy(&m_pData[0], &m_pCurrent[-HISTORY_ELEMENTS], HISTORY_ELEMENTS * sizeof(TYPE));
++        memmove(&m_pData[0], &m_pCurrent[-HISTORY_ELEMENTS], HISTORY_ELEMENTS * sizeof(TYPE));
+         m_pCurrent = &m_pData[HISTORY_ELEMENTS];
+     }
+ 
