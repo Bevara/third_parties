@@ -131,6 +131,16 @@ embuilder build libc libc++ libc++abi zlib --pic
 # emmake make "${MAKEFLAGS}"
 # emar d libavutil/libavutil.a tx_double.o tx_int32.o
 
+# ffmpeg-h264.patch: H264_DEPTHS_8_10 leaves out the depths of 9, 12 and 14 bits, which
+# make a third of the decoder. Hidden, the functions that nothing calls leave the module.
+# echo "Building ffmpeg-h264"
+# git -C $source_path/ffmpeg apply $source_path/ffmpeg-h264.patch
+# mkdir -p $build_path/ffmpeg-h264
+# cd $build_path/ffmpeg-h264
+# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-debug --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --disable-avformat --disable-avfilter --disable-avdevice --disable-swscale --disable-swresample --enable-decoder=h264 --extra-cflags="-DH264_DEPTHS_8_10=1 -fvisibility=hidden"
+# emmake make "${MAKEFLAGS}"
+# emar d libavutil/libavutil.a tx_double.o tx_int32.o tx_float.o
+
 # echo "Building ffmpeg-ffv1"
 # mkdir -p $build_path/ffmpeg-ffv1
 # cd $build_path/ffmpeg-ffv1
@@ -625,13 +635,6 @@ emcmake cmake $source_path/LCEVCdec $CMAKE_BUILD_TYPE -DBUILD_SHARED_LIBS=OFF -D
   -DVN_SDK_THREADING=OFF -DVN_SDK_SIMD=OFF -DVN_SDK_SAMPLE_SOURCE=OFF -DVN_SDK_TRACING=OFF \
   -DVN_SDK_METRICS=OFF -DVN_SDK_SYSTEM_INSTALL=OFF -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC"
 emmake make "${MAKEFLAGS}" lcevc_dec_api lcevc_dec_pipeline_cpu lcevc_dec_extract
-
-# echo "Building ffmpeg-lcevc"
-# The base layer of liblcevc: the H.264 and HEVC decoders only.
-# mkdir -p $build_path/ffmpeg-lcevc
-# cd $build_path/ffmpeg-lcevc
-# emconfigure $source_path/ffmpeg/configure --target-os=none --arch=x86_32 --enable-cross-compile --disable-x86asm --disable-inline-asm --disable-stripping --disable-programs --disable-doc --disable-runtime-cpudetect --disable-autodetect --disable-pthreads --pkg-config-flags="--static" --nm="$source_path/emsdk/upstream/bin/llvm-nm" --ar=emar --ranlib=emranlib --cc=emcc --cxx=em++ --objcc=emcc --dep-cc=emcc --enable-pic --disable-everything --enable-decoder=h264 --enable-decoder=hevc
-# emmake make "${MAKEFLAGS}"
 
 # echo "Building dav2d"
 # # dav2d est le decodeur AV2 de VideoLAN, derive de dav1d. Seule dependance du
@@ -1896,7 +1899,7 @@ cd $build_path/tmc13
 emar rcs libtmc13dec.a *.o
 perl -pi -e 's/St3__2/St3_BV/g' libtmc13dec.a
 
-echo "Building libde265 for the filter vpcc"
+echo "Building libde265 for the filter libde265"
 # The same source as above, unmodified, compiled as libcdr is: with WebAssembly
 # exceptions, and linked to libcdr's copy of the C++ library (std::_BV, see there),
 # so that what it throws on a damaged video stays inside the module.

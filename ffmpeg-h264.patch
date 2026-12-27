@@ -1,0 +1,254 @@
+diff --git a/libavcodec/h264_ps.c b/libavcodec/h264_ps.c
+index dcc51b96db..d2c858d82d 100644
+--- a/libavcodec/h264_ps.c
++++ b/libavcodec/h264_ps.c
+@@ -742,7 +742,11 @@ int ff_h264_decode_picture_parameter_set(GetBitContext *gb, AVCodecContext *avct
+                sps->bit_depth_luma);
+         ret = AVERROR_INVALIDDATA;
+         goto fail;
++#if defined(H264_DEPTHS_8_10) && H264_DEPTHS_8_10
++    } else if (sps->bit_depth_luma != 8 && sps->bit_depth_luma != 10) {
++#else
+     } else if (sps->bit_depth_luma == 11 || sps->bit_depth_luma == 13) {
++#endif
+         avpriv_report_missing_feature(avctx,
+                "Unimplemented luma bit depth=%d",
+                sps->bit_depth_luma);
+diff --git a/libavcodec/h264dsp.c b/libavcodec/h264dsp.c
+index 4d2ee10bab..0e87cbf5e1 100644
+--- a/libavcodec/h264dsp.c
++++ b/libavcodec/h264dsp.c
+@@ -35,25 +35,36 @@
+ #include "startcode.h"
+ #include "libavutil/common.h"
+ 
++/* 1: only the depths that encoders make, 8 and 10 bits */
++#ifndef H264_DEPTHS_8_10
++#define H264_DEPTHS_8_10 0
++#endif
++
+ #define BIT_DEPTH 8
+ #include "h264dsp_template.c"
+ #undef BIT_DEPTH
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 9
+ #include "h264dsp_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
+ #define BIT_DEPTH 10
+ #include "h264dsp_template.c"
+ #undef BIT_DEPTH
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 12
+ #include "h264dsp_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 14
+ #include "h264dsp_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
+ #define BIT_DEPTH 8
+ #include "h264addpx_template.c"
+@@ -133,18 +144,24 @@ av_cold void ff_h264dsp_init(H264DSPContext *c, const int bit_depth,
+     c->h264_loop_filter_strength= NULL;
+ 
+     switch (bit_depth) {
++#if !H264_DEPTHS_8_10
+     case 9:
+         H264_DSP(9);
+         break;
++#endif
+     case 10:
+         H264_DSP(10);
+         break;
++#if !H264_DEPTHS_8_10
+     case 12:
+         H264_DSP(12);
+         break;
++#endif
++#if !H264_DEPTHS_8_10
+     case 14:
+         H264_DSP(14);
+         break;
++#endif
+     default:
+         av_assert0(bit_depth<=8);
+         H264_DSP(8);
+diff --git a/libavcodec/h264idct.c b/libavcodec/h264idct.c
+index 6a771affe1..08783a5b53 100644
+--- a/libavcodec/h264idct.c
++++ b/libavcodec/h264idct.c
+@@ -27,22 +27,33 @@
+ 
+ #include "h264idct.h"
+ 
++/* 1: only the depths that encoders make, 8 and 10 bits */
++#ifndef H264_DEPTHS_8_10
++#define H264_DEPTHS_8_10 0
++#endif
++
+ #define BIT_DEPTH 8
+ #include "h264idct_template.c"
+ #undef BIT_DEPTH
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 9
+ #include "h264idct_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
+ #define BIT_DEPTH 10
+ #include "h264idct_template.c"
+ #undef BIT_DEPTH
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 12
+ #include "h264idct_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 14
+ #include "h264idct_template.c"
+ #undef BIT_DEPTH
++#endif
+diff --git a/libavcodec/h264pred.c b/libavcodec/h264pred.c
+index 25f9995a0b..48d157dbf9 100644
+--- a/libavcodec/h264pred.c
++++ b/libavcodec/h264pred.c
+@@ -33,25 +33,36 @@
+ #include "h264pred.h"
+ #include "mathops.h"
+ 
++/* 1: only the depths that encoders make, 8 and 10 bits */
++#ifndef H264_DEPTHS_8_10
++#define H264_DEPTHS_8_10 0
++#endif
++
+ #define BIT_DEPTH 8
+ #include "h264pred_template.c"
+ #undef BIT_DEPTH
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 9
+ #include "h264pred_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
+ #define BIT_DEPTH 10
+ #include "h264pred_template.c"
+ #undef BIT_DEPTH
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 12
+ #include "h264pred_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 14
+ #include "h264pred_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
+ static void pred4x4_127_dc_c(uint8_t *src, const uint8_t *topright,
+                              ptrdiff_t _stride)
+@@ -538,18 +549,24 @@ av_cold void ff_h264_pred_init(H264PredContext *h, int codec_id,
+     h->pred16x16_add[ HOR_PRED8x8]= FUNCC(pred16x16_horizontal_add        , depth);\
+ 
+     switch (bit_depth) {
++#if !H264_DEPTHS_8_10
+         case 9:
+             H264_PRED(9)
+             break;
++#endif
+         case 10:
+             H264_PRED(10)
+             break;
++#if !H264_DEPTHS_8_10
+         case 12:
+             H264_PRED(12)
+             break;
++#endif
++#if !H264_DEPTHS_8_10
+         case 14:
+             H264_PRED(14)
+             break;
++#endif
+         default:
+             av_assert0(bit_depth<=8);
+             H264_PRED(8)
+diff --git a/libavcodec/h264qpel.c b/libavcodec/h264qpel.c
+index 65fef03304..7f57d9e155 100644
+--- a/libavcodec/h264qpel.c
++++ b/libavcodec/h264qpel.c
+@@ -23,13 +23,20 @@
+ #include "h264qpel.h"
+ 
+ #define pixeltmp int16_t
++/* 1: only the depths that encoders make, 8 and 10 bits */
++#ifndef H264_DEPTHS_8_10
++#define H264_DEPTHS_8_10 0
++#endif
++
+ #define BIT_DEPTH 8
+ #include "h264qpel_template.c"
+ #undef BIT_DEPTH
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 9
+ #include "h264qpel_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
+ #define BIT_DEPTH 10
+ #include "h264qpel_template.c"
+@@ -37,13 +44,17 @@
+ #undef pixeltmp
+ 
+ #define pixeltmp int32_t
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 12
+ #include "h264qpel_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
++#if !H264_DEPTHS_8_10
+ #define BIT_DEPTH 14
+ #include "h264qpel_template.c"
+ #undef BIT_DEPTH
++#endif
+ 
+ 
+ av_cold void ff_h264qpel_init(H264QpelContext *c, int bit_depth)
+@@ -82,18 +93,24 @@ av_cold void ff_h264qpel_init(H264QpelContext *c, int bit_depth)
+     default:
+         SET_QPEL(8);
+         break;
++#if !H264_DEPTHS_8_10
+     case 9:
+         SET_QPEL(9);
+         break;
++#endif
+     case 10:
+         SET_QPEL(10);
+         break;
++#if !H264_DEPTHS_8_10
+     case 12:
+         SET_QPEL(12);
+         break;
++#endif
++#if !H264_DEPTHS_8_10
+     case 14:
+         SET_QPEL(14);
+         break;
++#endif
+     }
+ 
+ #if ARCH_AARCH64
