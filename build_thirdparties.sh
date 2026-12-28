@@ -2047,3 +2047,38 @@ for f in $TVG/common/*.cpp $TVG/renderer/*.cpp $TVG/renderer/cpu_engine/*.cpp $T
 done
 wait
 emar rcs libthorvg.a *.o
+
+echo "Building draco"
+# Draco (Apache-2.0): the decoder of meshes only, for the glTF models that use it.
+# It uses neither exceptions nor type information.
+DRACO=$source_path/draco/src
+mkdir -p $build_path/draco/draco
+cd $build_path/draco
+rm -f *.o libdraco.a
+cat > draco/draco_features.h <<'EOH'
+#ifndef DRACO_FEATURES_H_
+#define DRACO_FEATURES_H_
+#define DRACO_MESH_COMPRESSION_SUPPORTED
+#define DRACO_NORMAL_ENCODING_SUPPORTED
+#define DRACO_STANDARD_EDGEBREAKER_SUPPORTED
+#define DRACO_PREDICTIVE_EDGEBREAKER_SUPPORTED
+#define DRACO_BACKWARDS_COMPATIBILITY_SUPPORTED
+#endif
+EOH
+for f in $(find $DRACO/draco/{attributes,compression,core,mesh,metadata,point_cloud} -name '*.cc' | grep -vE '_test|encode|encoding|test_utils|expert|mesh_stripifier|triangle_soup|/pmc/'); do
+  while [ $(jobs -r | wc -l) -ge 6 ]; do sleep 0.2; done
+  em++ -c -std=c++17 -Os -fPIC -DNDEBUG -fno-exceptions -fno-rtti -fvisibility=hidden -w -I. -I$DRACO $f -o $(echo ${f#$DRACO/draco/} | tr / _).o &
+done
+wait
+emar rcs libdraco.a *.o
+
+echo "Building meshoptimizer"
+# meshoptimizer (MIT): the decoders of buffers, for the glTF models that use them.
+mkdir -p $build_path/meshoptimizer
+cd $build_path/meshoptimizer
+rm -f *.o libmeshoptimizer.a
+for f in vertexcodec indexcodec vertexfilter; do
+  em++ -c -O3 -fPIC -DNDEBUG -fno-exceptions -fno-rtti -fvisibility=hidden -w $source_path/meshoptimizer/src/$f.cpp -o $f.o &
+done
+wait
+emar rcs libmeshoptimizer.a *.o

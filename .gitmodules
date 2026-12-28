@@ -331,3 +331,12 @@
 [submodule "thorvg"]
 	path = thorvg
 	url = https://github.com/thorvg/thorvg.git
+[submodule "draco"]
+	path = draco
+	url = https://github.com/google/draco.git
+[submodule "meshoptimizer"]
+	path = meshoptimizer
+	url = https://github.com/zeux/meshoptimizer.git
+[submodule "openapv"]
+	path = openapv
+	url = https://github.com/AcademySoftwareFoundation/openapv.git
