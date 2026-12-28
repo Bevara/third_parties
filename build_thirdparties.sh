@@ -2082,3 +2082,14 @@ for f in vertexcodec indexcodec vertexfilter; do
 done
 wait
 emar rcs libmeshoptimizer.a *.o
+
+# OpenAPV, its decoder only: the scalar code, which the compiler turns into
+# WebAssembly SIMD. The encoder is in the same files and the linker leaves it out.
+echo "Building openapv"
+mkdir -p $build_path/openapv
+cd $build_path/openapv
+rm -f *.o liboapv.a
+for f in oapv oapv_blk oapv_bs oapv_metadata oapv_param oapv_port oapv_rc oapv_sad oapv_tbl oapv_tpool oapv_tq oapv_util oapv_vlc; do
+	emcc -c -O3 -msimd128 -fPIC -fvisibility=hidden -DNDEBUG -DOAPV_STATIC_DEFINE -DLINUX -I$source_path/openapv/inc -I$source_path/openapv/src $source_path/openapv/src/$f.c -o $f.o
+done
+emar rcs liboapv.a *.o
