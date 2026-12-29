@@ -1084,11 +1084,16 @@ echo "Building davs2"
 # --host=i686-linux-gnu: left to itself the configure script sees Darwin,
 # settles on armv7 and adds -mdynamic-no-pic. The -msse* flags are still
 # needed with --disable-asm because the C sources include <xmmintrin.h>.
+# They go inside --extra-cflags: configure ignores an option it does not know.
+#
+# CC, AR and RANLIB: with --host, configure looks for i686-linux-gnu-g++ and
+# stops with "No working C compiler found". CC is em++, the sources are C++.
 cd $source_path/davs2
 git apply --check ../davs2.patch 2>/dev/null && git apply ../davs2.patch
 cd $source_path/davs2/build/linux
-./configure --disable-asm --disable-cli --host=i686-linux-gnu \
-  --extra-cflags="-fPIC" -msimd128 -msse -msse2 -msse4.1
+CC=em++ AR=emar RANLIB=emranlib ./configure --disable-asm --disable-cli \
+  --host=i686-linux-gnu \
+  --extra-cflags="-fPIC -msimd128 -msse -msse2 -msse4.1"
 emmake make "${MAKEFLAGS}"
 mkdir -p $build_path/davs2
 cp $source_path/davs2/build/linux/libdavs2.a $build_path/davs2/
